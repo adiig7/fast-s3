@@ -1,0 +1,61 @@
+{
+  "name": "fast-s3",
+  "version": "0.1.0",
+  "private": true,
+  "description": "An extremely fast Amazon S3 client for Node.js, based on undici",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "codegen": "node codegen/crc.ts && node codegen/generate.ts",
+    "typecheck": "tsc -p .",
+    "test": "node --test --test-timeout=60000 \"test/*.test.ts\"",
+    "rustfs": "node scripts/rustfs.ts",
+    "bench": "node bench/index.ts stub",
+    "bench:rustfs": "node bench/index.ts rustfs",
+    "build": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.build.json",
+    "test:dist": "node scripts/check-dist.ts",
+    "prepack": "npm run build"
+  },
+  "keywords": [
+    "s3",
+    "aws",
+    "undici",
+    "object-storage",
+    "fast"
+  ],
+  "license": "Apache-2.0",
+  "dependencies": {
+    "@aws-sdk/credential-provider-node": "^3.973.0",
+    "undici": "^8.14.1"
+  },
+  "devDependencies": {
+    "@aws-sdk/client-s3": "^3.1191.0",
+    "@aws-sdk/lib-storage": "^3.1191.0",
+    "@aws-sdk/s3-presigned-post": "^3.1191.0",
+    "@aws-sdk/s3-request-presigner": "^3.1191.0",
+    "@aws-sdk/xml-builder": "^3.972.45",
+    "@smithy/node-http-handler": "^4.14.2",
+    "@smithy/signature-v4": "^5.7.6",
+    "@smithy/signature-v4a": "^3.6.2",
+    "@types/node": "^26.6.12",
+    "typescript": "^7.0.2",
+    "wabt": "^1.0.39"
+  }
+}
