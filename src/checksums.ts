@@ -67,7 +67,9 @@ function base64Int32 (value: number): string {
 class Crc32 implements Hasher {
   #crc = 0
   update (chunk: Uint8Array): void {
-    this.#crc = crc32(chunk, this.#crc)
+    // With no data zlib can start again from 0, losing the checksum of the previous chunks (seen on Node.js 22).
+    // undici delivers empty chunks when the parser is resumed after backpressure.
+    if (chunk.length !== 0) this.#crc = crc32(chunk, this.#crc)
   }
 
   digest (): string {

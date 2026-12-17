@@ -5,6 +5,7 @@ import { randomBytes } from 'node:crypto'
 import { Readable } from 'node:stream'
 import { buffer } from 'node:stream/consumers'
 import * as aws from '@aws-sdk/client-s3'
+import * as undici from 'undici'
 import { S3Client } from '../src/index.ts'
 import { startRustFS } from '../scripts/rustfs.ts'
 import type { RustFS } from '../scripts/rustfs.ts'
@@ -169,11 +170,12 @@ describe('presigned', () => {
       Key: 'post/${filename}', // eslint-disable-line no-template-curly-in-string
       Conditions: [['content-length-range', 0, 10]]
     })
-    const post = async (content: string): Promise<Response> => {
-      const form = new FormData()
+    // The fetch() of Node.js 22.19 does not end the form with a CRLF, which rustfs requires
+    const post = async (content: string): Promise<undici.Response> => {
+      const form = new undici.FormData()
       for (const [k, v] of Object.entries(fields)) form.append(k, v)
       form.append('file', new Blob([content]), 'a.txt')
-      return await fetch(url, { method: 'POST', body: form })
+      return await undici.fetch(url, { method: 'POST', body: form })
     }
     const res = await post('hello')
     assert.ok(res.ok, await res.text())

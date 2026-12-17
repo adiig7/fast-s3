@@ -33,6 +33,16 @@ describe('official endpoint tests', () => {
 })
 
 describe('checksums', () => {
+  test('empty chunks are ignored', () => {
+    const registry = new ChecksumRegistry()
+    for (const name of ['CRC32', 'CRC32C', 'CRC64NVME', 'SHA1', 'SHA256', 'SHA512', 'MD5']) {
+      const info = registry.get(name)
+      const hasher = info.create()
+      for (const part of ['', 'hel', '', 'lo', '']) hasher.update(Buffer.from(part))
+      assert.equal(hasher.digest(), info.oneShot(Buffer.from('hello')), name)
+    }
+  })
+
   const registry = new ChecksumRegistry(undefined)
   const hex = (name: string, data: string | Buffer): string => Buffer.from(registry.get(name).oneShot(Buffer.from(data as string)), 'base64').toString('hex')
 
