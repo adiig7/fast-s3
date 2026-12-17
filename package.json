@@ -1,8 +1,15 @@
 {
   "name": "fast-s3",
   "version": "0.1.0",
-  "private": true,
   "description": "An extremely fast Amazon S3 client for Node.js, based on undici",
+  "homepage": "https://github.com/platformatic/fast-s3",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/platformatic/fast-s3.git"
+  },
+  "bugs": {
+    "url": "https://github.com/platformatic/fast-s3/issues"
+  },
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

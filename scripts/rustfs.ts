@@ -116,7 +116,8 @@ export async function startRustFS (port?: number): Promise<RustFS> {
   }
 }
 
-if (import.meta.main) {
+// import.meta.main is not available in Node.js 22
+if (process.argv[1] === import.meta.filename) {
   const server = await startRustFS(Number(process.env.PORT ?? 9000))
   console.log(`rustfs is listening on ${server.endpoint} (${ACCESS_KEY} / ${SECRET_KEY})`)
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => { void server.stop().then(() => process.exit()) })
