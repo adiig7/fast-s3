@@ -3,7 +3,32 @@
 A fast Amazon S3 client for Node.js, built on [`undici`](https://undici.nodejs.org).
 
 It supports all the 115 operations of `@aws-sdk/client-s3`, with the same parameters and the same results, plus
-multipart uploads, presigned URLs and POST policies, paginators and waiters.
+multipart uploads, presigned URLs and POST policies, paginators and waiters. On small objects it is 6-8x faster than
+the AWS SDK, see [Performance](#performance).
+
+- [Install](#install)
+- [Quick start](#quick-start)
+- [How-to guides](#how-to-guides)
+  - [Upload large or streamed content](#upload-large-or-streamed-content)
+  - [Create presigned URLs](#create-presigned-urls)
+  - [Let a browser upload with a POST policy](#let-a-browser-upload-with-a-post-policy)
+  - [List all the objects of a bucket](#list-all-the-objects-of-a-bucket)
+  - [Wait for an object or a bucket](#wait-for-an-object-or-a-bucket)
+  - [Handle errors](#handle-errors)
+  - [Cancel a request or change its timeouts](#cancel-a-request-or-change-its-timeouts)
+  - [Use an S3-compatible service](#use-an-s3-compatible-service)
+  - [Use a proxy or a mock](#use-a-proxy-or-a-mock)
+  - [Observe or change the requests](#observe-or-change-the-requests)
+  - [Migrate from the AWS SDK](#migrate-from-the-aws-sdk)
+- [Reference](#reference)
+  - [Client options](#client-options)
+  - [Request options](#request-options)
+  - [Environment variables](#environment-variables)
+  - [Errors](#errors)
+- [Differences from the AWS SDK](#differences-from-the-aws-sdk)
+- [Performance](#performance)
+- [Development](#development)
+- [License](#license)
 
 ## Install
 
@@ -16,7 +41,9 @@ has access to it:
 npm install @platformatic/fast-s3
 ```
 
-## Usage
+## Quick start
+
+Create a client, write an object and read it back:
 
 ```ts
 import { S3Client } from '@platformatic/fast-s3'
@@ -26,11 +53,399 @@ const s3 = new S3Client({ region: 'eu-west-1' })
 await s3.putObject({ Bucket: 'my-bucket', Key: 'hello.txt', Body: 'Hello!' })
 
 const { Body, ContentType } = await s3.getObject({ Bucket: 'my-bucket', Key: 'hello.txt' })
-console.log(await Body.text())
+console.log(await Body!.text())
+
+await s3.close()
 ```
 
-`Body` is a Node.js `Readable` with the `bytes()`, `text()`, `json()`, `blob()` and `arrayBuffer()` shortcuts.
-Always consume it or call `Body.destroy()`, otherwise its connection can't be reused.
+The region and the credentials are found as in the AWS SDK: from the options, from the environment, from the shared
+config files, and then from the default credentials chain.
+
+Each operation of S3 is a method of the client, named as the operation in camel case: `getObject`, `deleteObjects`,
+`putBucketPolicy`... The first argument is the same input of the corresponding command of the AWS SDK, the second one
+is for the [request options](#request-options).
+
+`Body` can be a string, a `Uint8Array`, an `ArrayBuffer`, a `Blob`, a Node.js `Readable`, a web `ReadableStream` or
+an async iterable when sending.
+
+When receiving, `Body` is a Node.js `Readable` with the `bytes()`, `text()`, `json()`, `blob()` and `arrayBuffer()`
+shortcuts, which are faster than consuming the stream. As in the AWS SDK its type is optional, hence the `!` in
+TypeScript.
+
+> [!IMPORTANT]
+> Always consume the `Body` of a response or call `Body.destroy()`, otherwise its connection can't be reused.
+
+`close()` waits for the pending requests and closes the connections. `destroy()` closes them immediately.
+
+## How-to guides
+
+### Upload large or streamed content
+
+Use `upload()` when the content is large or its size is unknown. It splits the content in parts and sends them in
+parallel with a multipart upload:
+
+```ts
+import { createReadStream } from 'node:fs'
+
+await s3.upload(
+  { Bucket: 'my-bucket', Key: 'backup.tar', Body: createReadStream('backup.tar') },
+  {
+    partSize: 16 * 1024 * 1024,
+    queueSize: 8,
+    onProgress: ({ loaded, total }) => console.log(loaded, total)
+  }
+)
+```
+
+Content smaller than a part is sent with a single request. If a part fails the multipart upload is aborted.
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `partSize` | 5 MB, or more if needed to stay within 10,000 parts | Size of the parts in bytes, at least 5 MB |
+| `queueSize` | `4` | Number of parts to upload in parallel. At most `partSize * queueSize` bytes are kept in memory |
+| `leavePartsOnError` | `false` | Do not abort the multipart upload in case of errors |
+| `tags` | | Tags to apply to the object, as a list of `{ Key, Value }` |
+| `onProgress` | | Called after each part with `{ Bucket, Key, loaded, total, part }`. `total` is `undefined` if the size is unknown |
+
+The [request options](#request-options) are accepted too.
+
+### Create presigned URLs
+
+`presign()` creates a URL for any operation, which can be used without credentials until it expires:
+
+```ts
+const url = await s3.presign('getObject', { Bucket: 'my-bucket', Key: 'hello.txt' }, { expiresIn: 3600 })
+```
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `expiresIn` | `900` | Validity of the URL in seconds, up to 7 days |
+| `signingDate` | now | Date to sign the URL with |
+| `signableHeaders` | | Headers to include in the signature that are excluded by default, such as `content-type` |
+| `unsignableHeaders` | | Headers to leave out of the signature |
+| `hoistableHeaders` | | Headers to move to the query string, in addition to the `x-amz-*` ones |
+| `unhoistableHeaders` | | Headers to sign and send as such, instead of moving them to the query string |
+
+### Let a browser upload with a POST policy
+
+`createPresignedPost()` creates the fields of an HTML form that uploads a file directly to S3:
+
+```ts
+const { url, fields } = await s3.createPresignedPost({
+  Bucket: 'my-bucket',
+  Key: 'uploads/${filename}',
+  Conditions: [['content-length-range', 0, 10 * 1024 * 1024]],
+  Expires: 600
+})
+```
+
+Send a `multipart/form-data` POST request to `url`, with all the `fields` before the file.
+
+`Key` can end with `${filename}`, which is replaced with the name of the uploaded file. `Expires` is in seconds and
+defaults to 3600. `Fields` adds other fields to the form.
+
+Multi-Region Access Points and directory buckets do not support POST policies.
+
+### List all the objects of a bucket
+
+The paginators are async generators that return one page at a time:
+
+```ts
+for await (const page of s3.paginateListObjectsV2({ Bucket: 'my-bucket', Prefix: 'logs/' }, { pageSize: 500 })) {
+  for (const object of page.Contents ?? []) console.log(object.Key, object.Size)
+}
+```
+
+There is a paginator for `listBuckets`, `listDirectoryBuckets`, `listObjectAnnotations`, `listObjectsV2` and
+`listParts`.
+
+| Option | Description |
+| --- | --- |
+| `pageSize` | Number of items per page, unless already set in the input |
+| `startingToken` | Token to resume a previous pagination from |
+| `stopOnSameToken` | Stop if the service returns the same token twice |
+
+The [request options](#request-options) are accepted too, and apply to each page.
+
+### Wait for an object or a bucket
+
+The waiters poll the service with exponential backoff until the condition is met:
+
+```ts
+await s3.waitUntilObjectExists({ Bucket: 'my-bucket', Key: 'report.csv' }, { maxWaitTime: 60 })
+```
+
+There are `waitUntilBucketExists`, `waitUntilBucketNotExists`, `waitUntilObjectExists` and
+`waitUntilObjectNotExists`. They reject with a `WaiterTimeoutError`, whose `name` is `TimeoutError`, when the time is
+over.
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `maxWaitTime` | required | Maximum time to wait, in seconds |
+| `minDelay` | `5` | Minimum time between two attempts, in seconds |
+| `maxDelay` | `120` | Maximum time between two attempts, in seconds |
+| `signal` | | An `AbortSignal` to stop waiting |
+
+### Handle errors
+
+The errors returned by the service are instances of `S3ServiceError`. The most common ones have their own class:
+
+```ts
+import { NoSuchKey, S3ServiceError } from '@platformatic/fast-s3'
+
+try {
+  await s3.getObject({ Bucket: 'my-bucket', Key: 'missing' })
+} catch (err) {
+  if (err instanceof NoSuchKey) {
+    // the object does not exist
+  } else if (err instanceof S3ServiceError) {
+    console.log(err.name, err.$metadata.httpStatusCode, err.$metadata.requestId)
+  } else {
+    throw err
+  }
+}
+```
+
+For the errors without a class, check `err.name`, which is always the error code of S3. See [Errors](#errors) for
+all the properties.
+
+### Cancel a request or change its timeouts
+
+Pass the [request options](#request-options) as the second argument of any operation:
+
+```ts
+const { Body } = await s3.getObject(
+  { Bucket: 'my-bucket', Key: 'hello.txt' },
+  { signal: AbortSignal.timeout(5000), headersTimeout: 2000 }
+)
+```
+
+### Use an S3-compatible service
+
+Set the `endpoint`, and `forcePathStyle` if the service does not support buckets in the host name:
+
+```ts
+const s3 = new S3Client({
+  endpoint: 'http://localhost:9000',
+  forcePathStyle: true,
+  credentials: { accessKeyId, secretAccessKey }
+})
+```
+
+If there is an endpoint and no region is set, in the options, in the environment or in the shared config file, the
+region is `us-east-1`. Set `region` if the service expects a specific one.
+
+If the service does not support the default checksums, set `requestChecksumCalculation` and
+`responseChecksumValidation` to `'WHEN_REQUIRED'`.
+
+### Use a proxy or a mock
+
+The `dispatcher` option accepts any undici dispatcher, such as `Agent`, `ProxyAgent` or `MockAgent`:
+
+```ts
+import { ProxyAgent } from 'undici'
+
+const dispatcher = new ProxyAgent('http://proxy.internal:3128')
+const s3 = new S3Client({ region: 'eu-west-1', dispatcher })
+```
+
+A custom dispatcher is not closed with the client: you have to close it yourself. The `connections` and
+`connectTimeout` options are ignored, as they belong to the dispatcher.
+
+### Observe or change the requests
+
+There is no middleware. `onRequest` is called before signing each attempt, and it can change the headers.
+`onResponse` is called when the headers of each response are received:
+
+```ts
+const s3 = new S3Client({
+  region: 'eu-west-1',
+  onRequest (request) {
+    // The headers are a flat list of names and values. The names must be lowercase.
+    request.headers.push('x-trace-id', traceId)
+  },
+  onResponse ({ operation, statusCode, attempt }) {
+    console.log(operation, statusCode, attempt)
+  }
+})
+```
+
+### Migrate from the AWS SDK
+
+There are no commands and no middleware: each operation is a method, with the second argument for the request options.
+The inputs and the outputs do not change.
+
+| AWS SDK | fast-s3 |
+| --- | --- |
+| `client.send(new GetObjectCommand(input), { abortSignal })` | `s3.getObject(input, { signal })` |
+| `Body.transformToString()` | `Body.text()` |
+| `Body.transformToByteArray()` | `Body.bytes()` |
+| `paginateListObjectsV2({ client, pageSize }, input)` | `s3.paginateListObjectsV2(input, { pageSize })` |
+| `waitUntilObjectExists({ client, maxWaitTime }, input)` | `s3.waitUntilObjectExists(input, { maxWaitTime })` |
+| `new Upload({ client, params, partSize }).done()` | `s3.upload(params, { partSize })` |
+| `upload.on('httpUploadProgress', fn)` | `s3.upload(params, { onProgress: fn })` |
+| `getSignedUrl(client, new GetObjectCommand(input), { expiresIn })` | `s3.presign('getObject', input, { expiresIn })` |
+| `createPresignedPost(client, input)` | `s3.createPresignedPost(input)` |
+| `client.middlewareStack` | the `onRequest` and `onResponse` options |
+| `requestHandler` | the `dispatcher` option, any undici dispatcher |
+| `client.destroy()` | `await s3.close()` or `await s3.destroy()` |
+
+The environment variables, the shared config files and the default credentials chain work as in the AWS SDK.
+Providers from `@aws-sdk/credential-providers` can be passed as `credentials`.
+
+Check the [differences](#differences-from-the-aws-sdk) before switching.
+
+## Reference
+
+### Client options
+
+All the options of `new S3Client(options)` are optional. The types are in [`src/types.ts`](src/types.ts).
+
+#### Region and credentials
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `region` | `AWS_REGION`, then the shared config file | Region of the buckets |
+| `credentials` | The credentials chain of the AWS SDK | An object with `accessKeyId`, `secretAccessKey` and optionally `sessionToken` and `expiration`, a function returning a promise of it, or `false` for anonymous requests |
+| `profile` | `AWS_PROFILE` | Profile to use from the shared config files |
+
+#### Endpoint
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `endpoint` | | URL of an S3-compatible service |
+| `forcePathStyle` | `false` | Use `https://host/bucket/key` instead of `https://bucket.host/key` |
+| `bucketEndpoint` | `false` | Treat the `Bucket` parameter as the URL of the endpoint |
+| `useAccelerateEndpoint` | `false` | Use S3 Transfer Acceleration |
+| `useDualstackEndpoint` | `false` | Use the endpoints that support IPv6 |
+| `useFipsEndpoint` | `false` | Use the FIPS endpoints |
+| `useGlobalEndpoint` | `false` | Use the global endpoint for `us-east-1` |
+| `useArnRegion` | | Use the region of the ARN passed as `Bucket` instead of the region of the client |
+| `disableMultiregionAccessPoints` | `false` | Reject the ARNs of Multi-Region Access Points |
+| `disableS3ExpressSessionAuth` | `false` | Do not use session credentials with directory buckets |
+| `followRegionRedirects` | `false` | Retry in the right region when the bucket is somewhere else |
+| `sigv4aSigningRegionSet` | | Set of regions to use when signing with SigV4a |
+
+#### Checksums and signature
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `requestChecksumCalculation` | `'WHEN_SUPPORTED'` | `'WHEN_SUPPORTED'` or `'WHEN_REQUIRED'` |
+| `responseChecksumValidation` | `'WHEN_SUPPORTED'` | `'WHEN_SUPPORTED'` or `'WHEN_REQUIRED'` |
+| `checksumAlgorithms` | | Additional, or replacement, checksum algorithms: an object of classes with the `update(chunk)` and `digest()` methods, by name of the algorithm |
+| `payloadSigning` | `'auto'` | Whether to include the SHA-256 of the content in the signature: `'auto'`, `'always'` or `'never'`. `'auto'` does it only for unencrypted connections |
+
+#### Retries
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `maxAttempts` | `3` | Number of attempts, including the first one |
+| `retryMode` | `'standard'` | `'standard'` or `'adaptive'` |
+| `systemClockOffset` | `0` | Difference between the clock of the server and the local one, in milliseconds. It is adjusted automatically |
+
+#### Connections
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `dispatcher` | | Any undici dispatcher. It is not closed with the client |
+| `connections` | `128` | Maximum number of connections per host. Ignored if `dispatcher` is set |
+| `connectTimeout` | `10000` | In milliseconds. Ignored if `dispatcher` is set |
+| `headersTimeout` | `300000` | Time to wait for the response headers, in milliseconds |
+| `bodyTimeout` | `300000` | Maximum time between two chunks of the response body, in milliseconds |
+
+#### User agent and hooks
+
+| Option | Description |
+| --- | --- |
+| `userAgentAppId` | Application identifier added to the user agent |
+| `customUserAgent` | Added at the end of the user agent |
+| `onRequest` | Called before signing each attempt with `{ operation, method, origin, path, headers, body, attempt }` |
+| `onResponse` | Called when the headers of each response are received, with `{ operation, statusCode, headers, attempt }` |
+
+### Request options
+
+The second argument of every operation.
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `signal` | | An `AbortSignal` to cancel the request |
+| `headersTimeout` | The one of the client | Time to wait for the response headers, in milliseconds |
+| `bodyTimeout` | The one of the client | Maximum time between two chunks of the response body, in milliseconds |
+
+### Environment variables
+
+An option of the client takes precedence over its environment variable, which takes precedence over the setting of
+the shared config file.
+
+| Environment variable | Config file | Option |
+| --- | --- | --- |
+| `AWS_REGION` | `region` | `region` |
+| `AWS_PROFILE` | | `profile` |
+| `AWS_ENDPOINT_URL_S3`, `AWS_ENDPOINT_URL` | `endpoint_url` | `endpoint` |
+| `AWS_USE_FIPS_ENDPOINT` | `use_fips_endpoint` | `useFipsEndpoint` |
+| `AWS_USE_DUALSTACK_ENDPOINT` | `use_dualstack_endpoint` | `useDualstackEndpoint` |
+| `AWS_S3_USE_ARN_REGION` | `s3_use_arn_region` | `useArnRegion` |
+| `AWS_S3_DISABLE_MULTIREGION_ACCESS_POINTS` | `s3_disable_multiregion_access_points` | `disableMultiregionAccessPoints` |
+| `AWS_S3_DISABLE_EXPRESS_SESSION_AUTH` | `s3_disable_express_session_auth` | `disableS3ExpressSessionAuth` |
+| `AWS_REQUEST_CHECKSUM_CALCULATION` | `request_checksum_calculation` | `requestChecksumCalculation` |
+| `AWS_RESPONSE_CHECKSUM_VALIDATION` | `response_checksum_validation` | `responseChecksumValidation` |
+| `AWS_MAX_ATTEMPTS` | `max_attempts` | `maxAttempts` |
+| `AWS_RETRY_MODE` | `retry_mode` | `retryMode` |
+| `AWS_SIGV4A_SIGNING_REGION_SET` | `sigv4a_signing_region_set` | `sigv4aSigningRegionSet` |
+| `AWS_SDK_UA_APP_ID` | `sdk_ua_app_id` | `userAgentAppId` |
+
+`AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` change the location of the shared config files, which are
+`~/.aws/config` and `~/.aws/credentials` by default.
+
+### Errors
+
+| Class | Thrown when |
+| --- | --- |
+| `S3ServiceError` | The service returned an error |
+| `ChecksumMismatchError` | The content received does not match its checksum. It has the `expected` and `received` properties |
+| `WaiterTimeoutError` | A waiter reached its `maxWaitTime` |
+| `EndpointError` | The endpoint can't be resolved from the options and the input |
+
+Properties of `S3ServiceError`:
+
+| Property | Description |
+| --- | --- |
+| `name`, `Code` | The error code of S3, such as `NoSuchKey` |
+| `message` | The message returned by the service |
+| `$fault` | `'server'` if the status code is 500 or more, `'client'` otherwise |
+| `$metadata.httpStatusCode` | Status code of the response |
+| `$metadata.requestId` | Value of `x-amz-request-id` |
+| `$metadata.extendedRequestId` | Value of `x-amz-id-2` |
+| `$metadata.cfId` | Value of `x-amz-cf-id` |
+| `$metadata.attempts` | Number of attempts made |
+| `$metadata.totalRetryDelay` | Time spent waiting between retries, in milliseconds |
+| `$response` | The raw response: `{ statusCode, headers, body }` |
+
+All the other elements of the error response, such as `Key`, `BucketName` or `HostId`, are copied to the error as
+they are.
+
+These subclasses of `S3ServiceError` are exported: `AccessDenied`, `AnnotationLimitExceeded`,
+`AnnotationNameTooLong`, `BucketAlreadyExists`, `BucketAlreadyOwnedByYou`, `EncryptionTypeMismatch`,
+`IdempotencyParameterMismatch`, `InvalidAnnotationName`, `InvalidObjectState`, `InvalidPrefix`, `InvalidRequest`,
+`InvalidWriteOffset`, `NoSuchAnnotation`, `NoSuchBucket`, `NoSuchKey`, `NoSuchPart`, `NoSuchUpload`, `NotFound`,
+`ObjectAlreadyInActiveTierError`, `ObjectNotInActiveTierError`, `TooManyParts` and `UnsupportedMediaType`.
+
+## Differences from the AWS SDK
+
+The requests and the results are the same of the AWS SDK: `test/parity.test.ts` sends every operation with both
+clients and compares them. The behavior differs in a few places, mostly to avoid work that is not needed.
+
+- **The payload is not always hashed.** The SHA-256 of the content is included in the signature only over plain HTTP,
+  and for the configuration documents. Over TLS the content of the objects is already protected from tampering by TLS
+  and by its checksum, and hashing it is by far the most expensive part of an upload. Use `payloadSigning: 'always'`
+  if a bucket policy requires it.
+- **`Expect: 100-continue` is not sent**, as undici does not support it: the body of a rejected upload can be sent
+  anyway.
+- **Requests with a stream as the body are not retried**, because the stream can't be read again. Use a `Buffer`, a
+  `Blob` or `upload()`.
+- **The checksum of a range is not verified**, unless it is a whole part requested with `PartNumber`.
+- **The `XXHASH*` checksums need an implementation** in the `checksumAlgorithms` option. All the others are built in.
+- **SigV4a is built in.** It is required by the Multi-Region Access Points, and there is no CRT to install.
 
 ## Performance
 
@@ -62,104 +477,20 @@ same throughput with both clients, because the server is the bottleneck: what ch
 
 Over a real network the latency of the service dominates, so expect lower CPU usage rather than faster responses.
 
-## Coming from the AWS SDK
-
-There are no commands and no middleware: each operation is a method, with the second argument for the request options.
-
-| AWS SDK | fast-s3 |
-| --- | --- |
-| `client.send(new GetObjectCommand(input), { abortSignal })` | `s3.getObject(input, { signal })` |
-| `Body.transformToString()` | `Body.text()` |
-| `Body.transformToByteArray()` | `Body.bytes()` |
-| `paginateListObjectsV2({ client, pageSize }, input)` | `s3.paginateListObjectsV2(input, { pageSize })` |
-| `waitUntilObjectExists({ client, maxWaitTime }, input)` | `s3.waitUntilObjectExists(input, { maxWaitTime })` |
-| `new Upload({ client, params, partSize }).done()` | `s3.upload(params, { partSize })` |
-| `upload.on('httpUploadProgress', fn)` | `s3.upload(params, { onProgress: fn })` |
-| `getSignedUrl(client, new GetObjectCommand(input), { expiresIn })` | `s3.presign('getObject', input, { expiresIn })` |
-| `createPresignedPost(client, input)` | `s3.createPresignedPost(input)` |
-| `client.middlewareStack` | the `onRequest` and `onResponse` options |
-| `requestHandler` | the `dispatcher` option, any undici dispatcher |
-| `client.destroy()` | `await s3.close()` or `await s3.destroy()` |
-
-The environment variables, the shared config files and the default credentials chain work as in the AWS SDK.
-Providers from `@aws-sdk/credential-providers` can be passed as `credentials`.
-
-### Differences
-
-- `Expect: 100-continue` is not sent, as undici does not support it: the body of a rejected upload can be sent anyway.
-- The payload is hashed with SHA-256 only over plain HTTP, and for the configuration documents. Over TLS the content of
-  the objects is protected by TLS and by its checksum. Use `payloadSigning: 'always'` if a bucket policy requires it.
-- The `XXHASH*` checksums need an implementation in the `checksumAlgorithms` option, all the others are built in.
-- The checksum of a range is not verified, unless it is a whole part requested with `PartNumber`.
-- Requests with a stream as the body are not retried. Use a `Buffer`, a `Blob` or `upload()`.
-- SigV4a, required by the Multi-Region Access Points, is built in: there is no CRT to install.
-
-## Options
-
-The most common ones, all optional. The others are documented in [`src/types.ts`](src/types.ts).
-
-| Option | Description |
-| --- | --- |
-| `region` | Read from the environment or from the config files if missing |
-| `credentials` | An object, a function returning a promise, or `false` for anonymous requests |
-| `endpoint` | URL of an S3-compatible service |
-| `forcePathStyle` | Put the bucket in the path rather than in the host name |
-| `maxAttempts` | Including the first one. Default: 3 |
-| `retryMode` | `'standard'` (default) or `'adaptive'` |
-| `connections` | Maximum number of connections per host. Default: 128 |
-| `connectTimeout`, `headersTimeout`, `bodyTimeout` | In milliseconds |
-| `dispatcher` | A custom undici dispatcher, which you have to close yourself |
-| `followRegionRedirects` | Find the region of the buckets automatically |
-
-## Uploads
-
-```ts
-import { createReadStream } from 'node:fs'
-
-await s3.upload(
-  { Bucket: 'my-bucket', Key: 'backup.tar', Body: createReadStream('backup.tar') },
-  { partSize: 16 * 1024 * 1024, queueSize: 8, signal, onProgress: ({ loaded, total }) => console.log(loaded, total) }
-)
-```
-
-Content smaller than a part is sent with a single request. At most `partSize * queueSize` bytes are sent at the same time.
-
-## Errors
-
-```ts
-import { NoSuchKey, S3ServiceError } from '@platformatic/fast-s3'
-
-try {
-  await s3.getObject({ Bucket: 'my-bucket', Key: 'missing' })
-} catch (err) {
-  if (err instanceof NoSuchKey) { /* ... */ }
-  if (err instanceof S3ServiceError) console.log(err.name, err.$metadata.httpStatusCode, err.$metadata.requestId)
-}
-```
-
-## S3-compatible services
-
-```ts
-const s3 = new S3Client({ endpoint: 'http://localhost:9000', forcePathStyle: true, credentials: { accessKeyId, secretAccessKey } })
-```
-
-If the service does not support the default checksums, set `requestChecksumCalculation` and
-`responseChecksumValidation` to `'WHEN_REQUIRED'`.
 ## Development
 
 The sources run directly with the type stripping of Node.js, only the release is compiled.
 
-```sh
-npm test               # downloads and starts rustfs, or set S3_ENDPOINT, S3_ACCESS_KEY and S3_SECRET_KEY
-npm run typecheck
-npm run rustfs         # keeps a server running on port 9000
-npm run bench
-npm run build
-npm run test:dist      # verifies the package that would be published
-npm run codegen        # regenerates src/generated from codegen/s3.json, the official model of S3
-```
-
-`test/parity.test.ts` sends every operation with both this client and the AWS SDK, and compares the requests and the results.
+| Command | Description |
+| --- | --- |
+| `npm test` | Runs the tests. It downloads and starts rustfs, unless `S3_ENDPOINT`, `S3_ACCESS_KEY` and `S3_SECRET_KEY` are set |
+| `npm run typecheck` | Checks the types |
+| `npm run rustfs` | Keeps a rustfs server running on port 9000 |
+| `npm run bench` | Runs the benchmarks against a fake server |
+| `npm run bench:rustfs` | Runs the benchmarks against rustfs |
+| `npm run build` | Compiles the package in `dist` |
+| `npm run test:dist` | Verifies the package that would be published |
+| `npm run codegen` | Regenerates `src/generated` from `codegen/s3.json`, the official model of S3 |
 
 ## License
 
