@@ -10,14 +10,14 @@ const dir = mkdtempSync(join(tmpdir(), 'fast-s3-dist-'))
 const rustfs = await startRustFS()
 try {
   const [{ filename, files, size }] = JSON.parse(execFileSync('npm', ['pack', '--json', '--silent', '--pack-destination', dir], { cwd: root, encoding: 'utf8' }).replace(/^[^[]*/, ''))
-  const target = join(dir, 'node_modules', 'fast-s3')
+  const target = join(dir, 'node_modules', '@platformatic', 'fast-s3')
   mkdirSync(target, { recursive: true })
   execFileSync('tar', ['-xzf', join(dir, filename), '-C', target, '--strip-components=1'])
   for (const name of ['undici', '@aws-sdk', '@smithy', '@types']) symlinkSync(join(root, 'node_modules', name), join(dir, 'node_modules', name))
   writeFileSync(join(dir, 'package.json'), '{"type":"module"}')
   writeFileSync(join(dir, 'main.ts'), `
-import { NoSuchKey, S3Client } from 'fast-s3'
-import type { GetObjectOutput } from 'fast-s3'
+import { NoSuchKey, S3Client } from '@platformatic/fast-s3'
+import type { GetObjectOutput } from '@platformatic/fast-s3'
 const s3 = new S3Client({ endpoint: process.env.ENDPOINT!, region: 'us-east-1', forcePathStyle: true, credentials: JSON.parse(process.env.CREDENTIALS!) })
 await s3.createBucket({ Bucket: 'dist' })
 await s3.upload({ Bucket: 'dist', Key: 'a', Body: 'hello', ChecksumAlgorithm: 'CRC64NVME' })

@@ -1,5 +1,5 @@
 {
-  "name": "fast-s3",
+  "name": "@platformatic/fast-s3",
   "version": "0.1.0",
   "description": "An extremely fast Amazon S3 client for Node.js, based on undici",
   "homepage": "https://github.com/platformatic/fast-s3",
@@ -26,6 +26,9 @@
     "NOTICE"
   ],
   "sideEffects": false,
+  "publishConfig": {
+    "access": "restricted"
+  },
   "engines": {
     "node": ">=22.19.0"
   },
