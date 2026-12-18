@@ -1,5 +1,8 @@
 # fast-s3
 
+[![npm version](https://img.shields.io/npm/v/@platformatic/fast-s3.svg)](https://www.npmjs.com/package/@platformatic/fast-s3)
+[![CI](https://github.com/platformatic/fast-s3/actions/workflows/ci.yml/badge.svg)](https://github.com/platformatic/fast-s3/actions/workflows/ci.yml)
+
 A fast Amazon S3 client for Node.js, built on [`undici`](https://undici.nodejs.org).
 
 It supports all the 115 operations of `@aws-sdk/client-s3`, with the same parameters and the same results, plus
@@ -32,14 +35,11 @@ the AWS SDK, see [Performance](#performance).
 
 ## Install
 
-It requires Node.js 22.19 or later, and it is only available as an ES module.
-
-It is a private package of the `@platformatic` organization on npm, so `npm` must be logged in with an account that
-has access to it:
-
 ```sh
 npm install @platformatic/fast-s3
 ```
+
+It requires Node.js 22.19 or later, and it is only available as an ES module.
 
 ## Quick start
 
