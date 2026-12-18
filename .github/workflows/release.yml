@@ -56,9 +56,10 @@ jobs:
           printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
       - name: Push changes
         run: git push origin "HEAD:$GITHUB_REF"
-      # Uses trusted publishing, which also adds the provenance when the repository is public
+      # Uses trusted publishing. The package is private: only the members of the npm organization can install it,
+      # and there is no provenance, which npm adds only when the repository is public
       - name: Publish to NPM
-        run: npm publish --access public --tag ${{ inputs.prerelease && 'next' || 'latest' }}
+        run: npm publish --access restricted --tag ${{ inputs.prerelease && 'next' || 'latest' }}
       - name: Create release notes
         env:
           GITHUB_TOKEN: ${{ github.token }}

@@ -7,19 +7,19 @@ multipart uploads, presigned URLs and POST policies, paginators and waiters.
 
 ## Install
 
-It requires Node.js 22.19 or later, and it is only available as an ES module. It is not on npm yet:
+It requires Node.js 22.19 or later, and it is only available as an ES module.
+
+It is a private package of the `@platformatic` organization on npm, so `npm` must be logged in with an account that
+has access to it:
 
 ```sh
-git clone git@github.com:platformatic/fast-s3.git
-cd fast-s3
-npm ci
-npm pack        # builds a tarball, to install with `npm install <path>` in your project
+npm install @platformatic/fast-s3
 ```
 
 ## Usage
 
 ```ts
-import { S3Client } from 'fast-s3'
+import { S3Client } from '@platformatic/fast-s3'
 
 const s3 = new S3Client({ region: 'eu-west-1' })
 
@@ -127,7 +127,7 @@ Content smaller than a part is sent with a single request. At most `partSize * q
 ## Errors
 
 ```ts
-import { NoSuchKey, S3ServiceError } from 'fast-s3'
+import { NoSuchKey, S3ServiceError } from '@platformatic/fast-s3'
 
 try {
   await s3.getObject({ Bucket: 'my-bucket', Key: 'missing' })
