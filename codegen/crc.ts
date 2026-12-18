@@ -1,4 +1,5 @@
-// Builds the WebAssembly module used for CRC32C and CRC64NVME, which Node.js does not provide.
+// Builds the WebAssembly module used for CRC64NVME, which Node.js does not provide,
+// and for CRC32C on the versions of Node.js without zlib.crc32c().
 // Both use slicing-by-16. The lookup tables are filled by src/checksums.ts on first use.
 import { writeFileSync } from 'node:fs'
 import wabtInit from 'wabt'
