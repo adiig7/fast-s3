@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { crc32 } from 'node:zlib'
-import { ChecksumRegistry } from '../src/checksums.ts'
+import { ChecksumRegistry, WasmCrc32c } from '../src/checksums.ts'
 import { parseIni, resolveConfig } from '../src/config.ts'
 import { CredentialsCache } from '../src/credentials.ts'
 import { resolveEndpoint } from '../src/endpoints.ts'
@@ -51,6 +51,17 @@ describe('checksums', () => {
     assert.equal(hex('CRC32C', '123456789'), 'e3069283')
     assert.equal(hex('CRC64NVME', '123456789'), 'ae8b14860a799888')
     for (const name of ['SHA1', 'SHA256']) assert.equal(hex(name, 'abc'), createHash(name).update('abc').digest('hex'))
+  })
+
+  // On Node.js 26.14 and later the registry uses zlib.crc32c(), so this is what keeps the fallback tested there
+  test('the WebAssembly CRC32C matches the one of the registry', () => {
+    const data = Buffer.from(Array.from({ length: 200_003 }, (_, i) => (i * 7919) >> 3 & 255))
+    for (const length of [0, 1, 9, 65536, 65537, data.length]) {
+      const hasher = new WasmCrc32c()
+      hasher.update(data.subarray(0, length >> 1))
+      hasher.update(data.subarray(length >> 1, length))
+      assert.equal(hasher.digest(), registry.get('CRC32C').oneShot(data.subarray(0, length)), `${length} bytes`)
+    }
   })
 
   test('incremental updates, also interleaved, match the one-shot calculation', () => {

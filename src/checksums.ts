@@ -1,6 +1,6 @@
 import { createHash, hash } from 'node:crypto'
 import type { Hash } from 'node:crypto'
-import { crc32 } from 'node:zlib'
+import * as zlib from 'node:zlib'
 import { wasm } from './generated/crc-wasm.ts'
 import type { ChecksumImplementation } from './types.ts'
 
@@ -15,6 +15,10 @@ interface CrcExports {
   crc32c: (crc: number, offset: number, length: number) => number
   crc64: (crc: bigint, offset: number, length: number) => bigint
 }
+
+const { crc32 } = zlib
+// Added in Node.js 26.14. It is several times faster than WebAssembly where it is hardware accelerated.
+const nativeCrc32c = (zlib as { crc32c?: (data: Uint8Array, value?: number) => number }).crc32c
 
 const DATA = 65536
 const CHUNK = 65536
@@ -77,7 +81,19 @@ class Crc32 implements Hasher {
   }
 }
 
-class Crc32c implements Hasher {
+class NativeCrc32c implements Hasher {
+  #crc = 0
+  update (chunk: Uint8Array): void {
+    if (chunk.length !== 0) this.#crc = nativeCrc32c!(chunk, this.#crc)
+  }
+
+  digest (): string {
+    return base64Int32(this.#crc)
+  }
+}
+
+/** Used when `zlib.crc32c()` is not available. */
+export class WasmCrc32c implements Hasher {
   #crc = -1
   #wasm = load()
   update (chunk: Uint8Array): void {
@@ -173,7 +189,9 @@ function define (name: string, size: number, create: () => Hasher, oneShot?: (da
 // In order of preference for validating the responses, the fastest first.
 const builtin = [
   define('CRC32', 4, () => new Crc32(), (data) => base64Int32(crc32(data))),
-  define('CRC32C', 4, () => new Crc32c()),
+  nativeCrc32c === undefined
+    ? define('CRC32C', 4, () => new WasmCrc32c())
+    : define('CRC32C', 4, () => new NativeCrc32c(), (data) => base64Int32(nativeCrc32c(data))),
   define('CRC64NVME', 8, () => new Crc64Nvme()),
   define('SHA1', 20, () => new CryptoHasher('sha1'), (data) => hash('sha1', data, 'base64')),
   define('SHA256', 32, () => new CryptoHasher('sha256'), (data) => hash('sha256', data, 'base64')),
