@@ -128,6 +128,7 @@ export interface S3ClientOptions {
    * Whether to include the SHA-256 of the content in the signature.
    * `auto` does it only for unencrypted connections: with TLS the content is already
    * protected from tampering, and hashing it is by far the most expensive part of an upload.
+   * With `always` the streams are sent in signed chunks, except to the Multi-Region Access Points.
    * Default: `auto`.
    */
   payloadSigning?: 'auto' | 'always' | 'never' | undefined

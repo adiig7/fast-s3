@@ -333,7 +333,7 @@ All the options of `new S3Client(options)` are optional. The types are in [`src/
 | `requestChecksumCalculation` | `'WHEN_SUPPORTED'` | `'WHEN_SUPPORTED'` or `'WHEN_REQUIRED'` |
 | `responseChecksumValidation` | `'WHEN_SUPPORTED'` | `'WHEN_SUPPORTED'` or `'WHEN_REQUIRED'` |
 | `checksumAlgorithms` | | Additional, or replacement, checksum algorithms: an object of classes with the `update(chunk)` and `digest()` methods, by name of the algorithm |
-| `payloadSigning` | `'auto'` | Whether to include the SHA-256 of the content in the signature: `'auto'`, `'always'` or `'never'`. `'auto'` does it only for unencrypted connections |
+| `payloadSigning` | `'auto'` | Whether to include the SHA-256 of the content in the signature: `'auto'`, `'always'` or `'never'`. `'auto'` does it only for unencrypted connections, and never for streams. With `'always'` the streams are sent in signed chunks |
 
 #### Retries
 
@@ -438,7 +438,9 @@ clients and compares them. The behavior differs in a few places, mostly to avoid
 - **The payload is not always hashed.** The SHA-256 of the content is included in the signature only over plain HTTP,
   and for the configuration documents. Over TLS the content of the objects is already protected from tampering by TLS
   and by its checksum, and hashing it is by far the most expensive part of an upload. Use `payloadSigning: 'always'`
-  if a bucket policy requires it.
+  if a bucket policy requires it: the streams are then sent in
+  [signed chunks](https://docs.aws.amazon.com/AmazonS3/latest/developerguide/sigv4-streaming.html), except to the
+  Multi-Region Access Points, where their content is still not signed.
 - **`Expect: 100-continue` is not sent**, as undici does not support it: the body of a rejected upload can be sent
   anyway.
 - **Requests with a stream as the body are not retried**, because the stream can't be read again. Use a `Buffer`, a

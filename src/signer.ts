@@ -5,6 +5,8 @@ import type { Credentials } from './types.ts'
 export const EMPTY_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
 export const UNSIGNED_PAYLOAD = 'UNSIGNED-PAYLOAD'
 export const STREAMING_PAYLOAD = 'STREAMING-UNSIGNED-PAYLOAD-TRAILER'
+export const STREAMING_SIGNED_PAYLOAD = 'STREAMING-AWS4-HMAC-SHA256-PAYLOAD'
+export const STREAMING_SIGNED_PAYLOAD_TRAILER = 'STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER'
 
 export const ALGORITHM = 'AWS4-HMAC-SHA256'
 export const ALGORITHM_V4A = 'AWS4-ECDSA-P256-SHA256'
@@ -139,8 +141,8 @@ export class Signer {
   /** Adds the headers that are specific of the algorithm. */
   protected extraHeaders (headers: string[]): void {}
 
-  /** Signs a request adding the `authorization` header. */
-  sign (input: SignatureInput): void {
+  /** Signs a request adding the `authorization` header. Returns the signature. */
+  sign (input: SignatureInput): string {
     const { headers, credentials } = input
     const date = amzDate(input.time)
     headers.push('x-amz-content-sha256', input.payloadHash, 'x-amz-date', date)
@@ -160,6 +162,7 @@ export class Signer {
 
     const signature = this.signature(canonical, credentials, date)
     headers.push('authorization', `${this.algorithm} Credential=${credentials.accessKeyId}/${this.scope(date)}, SignedHeaders=${signed}, Signature=${signature}`)
+    return signature
   }
 
   /** Signs a request adding the signature to the query string, which is returned. */
@@ -200,6 +203,38 @@ function sortQuery (params: string[]): string {
     .sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : 1)
     .map((p) => p[1])
     .join('&')
+}
+
+/**
+ * Signs the chunks of a streamed body. Each signature depends on the previous
+ * one, starting from the signature of the request.
+ */
+export class ChunkSigner {
+  #signer: Signer
+  #credentials: Credentials
+  #date: string
+  #previous: string
+
+  constructor (signer: Signer, credentials: Credentials, time: number, seed: string) {
+    this.#signer = signer
+    this.#credentials = credentials
+    this.#date = amzDate(time)
+    this.#previous = seed
+  }
+
+  #sign (algorithm: string, hashes: string): string {
+    const data = `${algorithm}\n${this.#date}\n${this.#signer.scope(this.#date)}\n${this.#previous}\n${hashes}`
+    this.#previous = this.#signer.signString(data, this.#credentials, this.#date)
+    return this.#previous
+  }
+
+  chunk (data: Uint8Array): string {
+    return this.#sign('AWS4-HMAC-SHA256-PAYLOAD', `${EMPTY_SHA256}\n${hash('sha256', data, 'hex')}`)
+  }
+
+  trailer (name: string, value: string): string {
+    return this.#sign('AWS4-HMAC-SHA256-TRAILER', hash('sha256', `${name}:${value}\n`, 'hex'))
+  }
 }
 
 const P256_ORDER = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n
