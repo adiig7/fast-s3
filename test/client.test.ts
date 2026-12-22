@@ -69,6 +69,35 @@ describe('retries', () => {
     assert.equal(res.$metadata.attempts, 2)
   })
 
+  // Without keep-alive, undici reports a cut response as a length mismatch or as a parser error
+  for (const [name, headers] of Object.entries({ 'content-length': { 'content-length': '100' }, chunked: { 'transfer-encoding': 'chunked' } })) {
+    test(`responses cut on a connection that closes (${name})`, async () => {
+      const xml = '<ListBucketResult><Name>bucket</Name></ListBucketResult>'
+      let n = 0
+      server.handler = (_, res) => {
+        if (n++ > 0) return res.end(xml)
+        res.writeHead(200, { ...headers, connection: 'close' })
+        res.write(xml.slice(0, 20), () => res.socket!.end())
+      }
+      const res = await retrying().listObjectsV2({ Bucket: 'bucket' })
+      assert.equal(res.Name, 'bucket')
+      assert.equal(res.$metadata.attempts, 2)
+    })
+  }
+
+  test('error responses cut on a connection that closes', async () => {
+    let n = 0
+    server.handler = (_, res) => {
+      if (n++ > 0) return res.end('ok')
+      const body = xmlError('SlowDown')
+      res.writeHead(503, { 'content-length': String(body.length), connection: 'close' })
+      res.write(body.slice(0, 20), () => res.socket!.end())
+    }
+    const res = await retrying().getObject(input)
+    assert.equal(await res.Body!.text(), 'ok')
+    assert.equal(res.$metadata.attempts, 2)
+  })
+
   test('streams cannot be sent twice', async () => {
     respond([500])
     await assert.rejects(retrying().putObject({ ...input, Body: Readable.from(['a']) }))
