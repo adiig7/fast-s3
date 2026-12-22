@@ -635,6 +635,8 @@ class Call {
       }
       if (kind === CLIENT_ERROR && this.#recover(error, headers)) kind = TRANSIENT
     }
+    // A body that can't be sent again is not retried, but the next requests can use the corrected clock and credentials
+    if (headers !== undefined && !replayable && kind === CLIENT_ERROR) this.#recover(error, headers)
 
     const delay = replayable ? client.retry.next(kind, this.#attempts, parseRetryAfter(headers)) : -1
     if (delay === -1) {
