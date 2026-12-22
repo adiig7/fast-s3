@@ -417,7 +417,7 @@ class Call {
       else h[i + 1] += ',aws-chunked'
       this.#payloadHash = !signChunks ? STREAMING_PAYLOAD : chunked ? STREAMING_SIGNED_PAYLOAD_TRAILER : STREAMING_SIGNED_PAYLOAD
     } else {
-      payload = toBuffers(body.stream!)
+      payload = toBuffers(body.stream!, body.length)
       if (body.length !== undefined) h.push('content-length', '' + body.length)
       this.#payloadHash = UNSIGNED_PAYLOAD
     }
