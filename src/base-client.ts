@@ -7,9 +7,11 @@ import { awsChunked, awsChunkedLength, prepareBody, toBuffers } from './body.ts'
 import type { PreparedBody } from './body.ts'
 import { ChecksumRegistry } from './checksums.ts'
 import type { ChecksumAlgorithmInfo, Hasher } from './checksums.ts'
+import type { S3Client } from './client.ts'
 import { resolveConfig } from './config.ts'
 import type { ResolvedConfig } from './config.ts'
 import { CredentialsCache, defaultProvider } from './credentials.ts'
+import { operationChannel } from './diagnostic.ts'
 import { isValidHostLabel, parseArn } from './endpoint-functions.ts'
 import { resolveEndpoint } from './endpoints.ts'
 import { ChecksumMismatchError, S3ServiceError } from './errors.ts'
@@ -106,6 +108,14 @@ export class BaseClient {
 
   /** Executes an operation. Prefer the corresponding method. */
   send<I, O> (operation: Operation<I, O>, input: I, options?: RequestOptions): Promise<O> {
+    if (operationChannel.hasSubscribers) {
+      const context = { client: this as unknown as S3Client, operation: operation.name, input, options }
+      return operationChannel.tracePromise(() => this.#execute(operation, input, options), context)
+    }
+    return this.#execute(operation, input, options)
+  }
+
+  #execute<I, O> (operation: Operation<I, O>, input: I, options: RequestOptions | undefined): Promise<O> {
     return new Promise((resolve, reject) => {
       new Call(this, operation, input, options, resolve, reject).start()
     })

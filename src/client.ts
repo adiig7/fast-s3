@@ -1,3 +1,4 @@
+import { uploadChannel } from './diagnostic.ts'
 import { GeneratedClient, operations } from './generated/client.ts'
 import type { Operations } from './generated/client.ts'
 import type { HeadBucketOutput, HeadBucketRequest, HeadObjectOutput, HeadObjectRequest } from './generated/types.ts'
@@ -34,6 +35,9 @@ export class S3Client extends GeneratedClient {
 
   /** Uploads content of any size, also when the size is unknown, in parallel parts if needed. */
   upload (input: UploadInput, options?: UploadOptions): Promise<UploadOutput> {
+    if (uploadChannel.hasSubscribers) {
+      return uploadChannel.tracePromise(() => upload(this, input, options), { client: this, input, options })
+    }
     return upload(this, input, options)
   }
 
