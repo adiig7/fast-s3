@@ -403,7 +403,7 @@ class Call {
     } else if (chunked || signChunks) {
       const algorithm = chunked ? this.#algorithm! : undefined
       // The signature of the chunks depends on the one of the request
-      if (!signChunks) payload = awsChunked(body.stream!, algorithm)
+      if (!signChunks) payload = awsChunked(body.stream!, body.length, algorithm)
       const length = awsChunkedLength(body.length, algorithm, signChunks)
       if (length !== undefined) h.push('content-length', '' + length)
       if (body.length !== undefined) h.push('x-amz-decoded-content-length', '' + body.length)
@@ -441,7 +441,7 @@ class Call {
         time
       })
       if (signChunks) {
-        payload = awsChunked(body.stream!, chunked ? this.#algorithm : undefined, new ChunkSigner(endpoint.signer, credentials, time, signature))
+        payload = awsChunked(body.stream!, body.length, chunked ? this.#algorithm : undefined, new ChunkSigner(endpoint.signer, credentials, time, signature))
       }
     } else if (chunked) {
       h.push('x-amz-content-sha256', this.#payloadHash)

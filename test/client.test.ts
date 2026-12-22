@@ -213,7 +213,7 @@ describe('request bodies', () => {
     }
   }
 
-  for (const size of [0, 1, 65535, 65536, 65537, 131072, 1_000_000]) {
+  for (const size of [0, 1, 65537, 262143, 262144, 262145, 524288, 1_000_000]) {
     const data = Buffer.alloc(size, 'abcdefg')
     const file = join(dir, String(size))
     writeFileSync(file, data)
@@ -270,7 +270,7 @@ describe('request bodies', () => {
     }
   }
 
-  for (const size of [0, 1, 65535, 65536, 65537, 1_000_000]) {
+  for (const size of [0, 1, 262143, 262144, 262145, 1_000_000]) {
     const data = Buffer.alloc(size, 'abcdefg')
     for (const known of [true, false]) {
       for (const checksum of [true, false]) {
@@ -305,6 +305,14 @@ describe('request bodies', () => {
     await server.client({ payloadSigning: 'always', credentials: false }).putObject({ ...input, Body: new Blob(['abc']) })
     assert.equal(server.last().headers['x-amz-content-sha256'], 'STREAMING-UNSIGNED-PAYLOAD-TRAILER')
     assert.equal(decode(server.last().body).data.toString(), 'abc')
+  })
+
+  test('content which does not match its length', async () => {
+    respond([200])
+    for (const length of [1, 299_999, 300_001, 600_000]) {
+      const Body = Readable.from([Buffer.alloc(100_000), Buffer.alloc(200_000)])
+      await assert.rejects(server.client().putObject({ ...input, Body, ContentLength: length }), { code: 'UND_ERR_REQ_CONTENT_LENGTH_MISMATCH' })
+    }
   })
 
   test('part of a file', async () => {
