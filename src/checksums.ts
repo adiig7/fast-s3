@@ -22,6 +22,10 @@ const nativeCrc32c = (zlib as { crc32c?: (data: Uint8Array, value?: number) => n
 
 const DATA = 65536
 const CHUNK = 65536
+// The layout of codegen/crc.ts
+const SHIFT_64 = 131072
+const SHIFT_32 = 147456
+const LANE = 1024
 
 let wasmExports: CrcExports | undefined
 let wasmData: Uint8Array
@@ -49,6 +53,21 @@ function load (): CrcExports {
     const b = t32[i - 256]
     t64[i] = (a >> 8n) ^ t64[Number(a & 255n)]
     t32[i] = (b >>> 8) ^ t32[b & 255]
+  }
+
+  // To move a CRC forward by LANE bytes, the CRCs of LANE zero bytes starting from each bit
+  const s64 = new BigUint64Array(buffer, SHIFT_64, 8 * 256)
+  const s32 = new Uint32Array(buffer, SHIFT_32, 4 * 256)
+  new Uint8Array(buffer, DATA, LANE).fill(0)
+  for (let bit = 0; bit < 64; bit++) {
+    const a = BigInt.asUintN(64, exports.crc64(1n << BigInt(bit), DATA, LANE))
+    const b = bit < 32 ? exports.crc32c(1 << bit, DATA, LANE) : 0
+    const table = (bit >> 3) * 256
+    const step = 1 << (bit & 7)
+    for (let i = step; i < 2 * step; i++) {
+      s64[table + i] = s64[table + i - step] ^ a
+      if (bit < 32) s32[table + i] = s32[table + i - step] ^ b
+    }
   }
 
   wasmData = new Uint8Array(buffer, DATA, CHUNK)
