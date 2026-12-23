@@ -374,6 +374,38 @@ describe('request bodies', () => {
     }
   })
 
+  test('files are read in large chunks, in any state', async () => {
+    respond([200])
+    const data = randomBytes(1_000_000)
+    const path = join(dir, 'large')
+    writeFileSync(path, data)
+    const send = async (Body: any, expected: Buffer, options?: S3ClientOptions): Promise<void> => {
+      await server.client(options).putObject({ ...input, Body })
+      const { body } = server.last()
+      assert.ok((options === undefined ? decode(body).data : body).equals(expected))
+    }
+    const sizes: number[] = []
+    const observed = createReadStream(path)
+    observed.on('data', (chunk) => sizes.push(chunk.length)).pause()
+    await send(observed, data)
+    assert.ok(Math.max(...sizes) > 65536)
+    await send(createReadStream(path), data, { requestChecksumCalculation: 'WHEN_REQUIRED' })
+    await send(createReadStream(path, { start: 1000, end: 900_000 }), data.subarray(1000, 900_001))
+    await send(createReadStream(path, { highWaterMark: 1024 }), data)
+    // Something was already read
+    for (const file of [path, join(dir, '65537')]) {
+      const started = createReadStream(file)
+      started.read(0)
+      await sleep(20)
+      assert.ok(started.readableLength > 0)
+      await send(started, file === path ? data : Buffer.alloc(65537, 'abcdefg'))
+    }
+    // Small files do not need larger buffers
+    const small = createReadStream(join(dir, '1'))
+    await send(small, Buffer.from('a'))
+    assert.equal(small.readableHighWaterMark, 65536)
+  })
+
   test('part of a file', async () => {
     respond([200])
     await server.client().putObject({ ...input, Body: createReadStream(join(dir, '65537'), { start: 10, end: 19 }) })

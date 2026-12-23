@@ -46,16 +46,22 @@ function streamLength (stream: unknown): number | undefined {
   }
 }
 
-export async function * toBuffers (source: AsyncIterable<Uint8Array | string> | Blob): AsyncGenerator<Buffer, void, undefined> {
-  const iterable = source instanceof Blob ? source.stream() as unknown as AsyncIterable<Uint8Array> : source
-  for await (const chunk of iterable) yield toBuffer(chunk)
+/** The content of a body. The length, if known, is only used to choose how to read it. */
+export function toBuffers (source: AsyncIterable<Uint8Array | string> | Blob, length?: number): AsyncGenerator<Buffer, void, undefined> {
+  // The streams which already have a listener for 'readable' do not emit 'data'
+  if (source instanceof Readable && source.listenerCount('readable') === 0) return readStream(source, length)
+  return readIterable(source instanceof Blob ? source.stream() as unknown as AsyncIterable<Uint8Array> : source)
+}
+
+async function * readIterable (source: AsyncIterable<Uint8Array | string>): AsyncGenerator<Buffer, void, undefined> {
+  for await (const chunk of source) yield toBuffer(chunk)
 }
 
 /**
  * Reads a stream with its events. The async iterator of the streams joins all the buffered data
  * with a copy, which here would be copied again.
  */
-async function * readChunks (stream: Readable): AsyncGenerator<Uint8Array | string, void, undefined> {
+async function * readStream (stream: Readable, length = Infinity): AsyncGenerator<Buffer, void, undefined> {
   let queue: Array<Uint8Array | string> = []
   let queued = 0
   let done = false
@@ -73,13 +79,16 @@ async function * readChunks (stream: Readable): AsyncGenerator<Uint8Array | stri
     wake()
   })
   stream.on('data', onData)
+  // By default the files are read 64 KB at a time. Asking for more increases the size of all the reads:
+  // it returns nothing, and if there is something already it is emitted too.
+  if (stream instanceof ReadStream && Math.min(length, CHUNK) > stream.readableHighWaterMark) stream.read(CHUNK)
   try {
     for (;;) {
       if (queue.length > 0) {
         const chunks = queue
         queue = []
         queued = 0
-        for (const chunk of chunks) yield chunk
+        for (const chunk of chunks) yield toBuffer(chunk)
       } else if (done) {
         if (error != null) throw error
         return
@@ -145,10 +154,7 @@ export async function * awsChunked (source: AsyncIterable<Uint8Array | string> |
   let frame: Buffer | undefined
   let used = 0
   let remaining = length ?? Infinity
-  // The streams which already have a listener for 'readable' do not emit 'data'
-  const chunks = source instanceof Readable && source.listenerCount('readable') === 0 ? readChunks(source) : toBuffers(source)
-  for await (const chunk of chunks) {
-    const buffer = toBuffer(chunk)
+  for await (const buffer of toBuffers(source, length)) {
     hasher?.update(buffer)
     let offset = 0
     while (offset < buffer.length) {
