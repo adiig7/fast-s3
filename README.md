@@ -72,6 +72,20 @@ When receiving, `Body` is a Node.js `Readable` with the `bytes()`, `text()`, `js
 shortcuts, which are faster than consuming the stream. As in the AWS SDK its type is optional, hence the `!` in
 TypeScript.
 
+`readInto(Body, buffer)` reads the whole body into a buffer of yours and returns the part it filled. A buffer reused
+across many small downloads, such as ranged reads, saves the garbage collections that fresh buffers cause:
+
+```ts
+import { readInto } from '@platformatic/fast-s3'
+
+const buffer = Buffer.allocUnsafe(64 * 1024)
+const { Body } = await s3.getObject({ Bucket: 'my-bucket', Key: 'photo.jpg', Range: 'bytes=0-65535' })
+const head = await readInto(Body!, buffer)
+```
+
+The returned part shares the memory of the buffer, so it changes when the buffer is reused. If the body is larger than
+the buffer, it is destroyed and `readInto()` rejects with a `RangeError`.
+
 > [!IMPORTANT]
 > Always consume the `Body` of a response or call `Body.destroy()`, otherwise its connection can't be reused.
 
