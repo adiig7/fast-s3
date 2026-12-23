@@ -92,6 +92,24 @@ describe('operations', () => {
     assert.equal(server.requests.length, 0)
   })
 
+  test('settle after the end, in their context, also right away', async (t) => {
+    const events = record(t, operationChannel)
+    const storage = bind(t, operationChannel)
+    const inContext: boolean[] = []
+    const onAsyncEnd = (context: unknown): void => { inContext.push(storage.getStore() === context) }
+    operationChannel.asyncEnd.subscribe(onAsyncEnd)
+    t.after(() => operationChannel.asyncEnd.unsubscribe(onAsyncEnd))
+    const answers = server.client({ dispatcher: { request: (_: unknown, callback: Function) => callback(null, { statusCode: 200, headers: {}, body: null }) } as any })
+    const throws = server.client({ dispatcher: { request: () => { throw new Error('boom') } } as any })
+
+    await answers.headObject(input)
+    await assert.rejects(throws.headObject(input), { message: 'boom' })
+    await assert.rejects(answers.getObject({ Bucket: 'bucket' } as any), TypeError)
+    const failure = ['start', 'end', 'error', 'asyncStart', 'asyncEnd']
+    assert.deepEqual(events.map(([name]) => name), ['start', 'end', 'asyncStart', 'asyncEnd', ...failure, ...failure])
+    assert.deepEqual(inContext, [true, true, true])
+  })
+
   for (const [name, options] of Object.entries({ 'static credentials': {}, 'a credentials provider': { credentials: async () => credentials } })) {
     test(`send all their attempts in their context, with ${name}`, async (t) => {
       const events = record(t, operationChannel)

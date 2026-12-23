@@ -1,4 +1,5 @@
-import { uploadChannel } from './diagnostic.ts'
+import { publishSettled, uploadChannel } from './diagnostic.ts'
+import type { UploadEvent } from './diagnostic.ts'
 import { GeneratedClient, operations } from './generated/client.ts'
 import type { Operations } from './generated/client.ts'
 import type { HeadBucketOutput, HeadBucketRequest, HeadObjectOutput, HeadObjectRequest } from './generated/types.ts'
@@ -36,7 +37,10 @@ export class S3Client extends GeneratedClient {
   /** Uploads content of any size, also when the size is unknown, in parallel parts if needed. */
   upload (input: UploadInput, options?: UploadOptions): Promise<UploadOutput> {
     if (uploadChannel.hasSubscribers) {
-      return uploadChannel.tracePromise(() => upload(this, input, options), { client: this, input, options })
+      const context: UploadEvent = { client: this, input, options }
+      const promise = uploadChannel.start.runStores(context, traceUpload, undefined, context)
+      uploadChannel.end.publish(context)
+      return promise
     }
     return upload(this, input, options)
   }
@@ -55,6 +59,18 @@ export class S3Client extends GeneratedClient {
 
   async waitUntilObjectNotExists (input: HeadObjectRequest, options: WaitOptions): Promise<void> {
     await waitUntil(() => this.headObject(input, options).then(() => undefined, missing), options)
+  }
+}
+
+async function traceUpload (context: UploadEvent): Promise<UploadOutput> {
+  try {
+    const result = context.result = await upload(context.client, context.input, context.options)
+    publishSettled(uploadChannel, context, false)
+    return result
+  } catch (err) {
+    context.error = err
+    publishSettled(uploadChannel, context, true)
+    throw err
   }
 }
 
