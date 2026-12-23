@@ -9,16 +9,11 @@ import type { Readable } from 'node:stream'
  */
 export function readInto<T extends Uint8Array> (body: Readable, target: T): Promise<T> {
   return new Promise((resolve, reject) => {
-    if (body.readableDidRead || body.readableEnded || body.destroyed) {
-      reject(new TypeError('The body has already been read'))
-      return
-    }
     let length = 0
     const onData = (chunk: Uint8Array): void => {
       if (length + chunk.length > target.length) {
-        cleanup()
+        onError(new RangeError(`The body is larger than the buffer of ${target.length} bytes`))
         body.destroy()
-        reject(new RangeError(`The body is larger than the buffer of ${target.length} bytes`))
         return
       }
       target.set(chunk, length)
@@ -36,6 +31,10 @@ export function readInto<T extends Uint8Array> (body: Readable, target: T): Prom
       body.off('data', onData)
       body.off('end', onEnd)
       body.off('error', onError)
+    }
+    if (body.readableDidRead || body.readableEnded || body.destroyed) {
+      onError(new TypeError('The body has already been read'))
+      return
     }
     body.on('data', onData)
     body.on('end', onEnd)
