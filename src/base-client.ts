@@ -23,7 +23,10 @@ import {
 import type { AnyOperation, Operation } from './operation.ts'
 import { classifyError, CLIENT_ERROR, CLOCK_SKEW_CODES, parseRetryAfter, RateLimiter, RetryPolicy, THROTTLING, TRANSIENT } from './retry.ts'
 import { encodePath } from './serde.ts'
-import { EMPTY_SHA256, Signer, SignerV4a, STREAMING_PAYLOAD, UNSIGNED_PAYLOAD } from './signer.ts'
+import {
+  ChunkSigner, EMPTY_SHA256, Signer, SignerV4a, STREAMING_PAYLOAD, STREAMING_SIGNED_PAYLOAD,
+  STREAMING_SIGNED_PAYLOAD_TRAILER, UNSIGNED_PAYLOAD
+} from './signer.ts'
 import type { Credentials, RequestOptions, ResponseBody, ResponseMetadata, S3ClientOptions } from './types.ts'
 import { XmlReader } from './xml.ts'
 
@@ -389,6 +392,7 @@ class Call {
     }
 
     const chunked = op.checksum !== CHECKSUM_NONE && this.#addChecksum(h)
+    const signChunks = body !== null && body.data === null && this.#mustSignChunks()
     let payload: Buffer | AsyncIterable<Buffer> | null = null
     if (body === null) {
       this.#payloadHash = op.path === PATH_WRITE_GET_OBJECT_RESPONSE ? UNSIGNED_PAYLOAD : EMPTY_SHA256
@@ -396,17 +400,18 @@ class Call {
       payload = body.data
       if (this.#payloadHash === '') this.#payloadHash = this.#hashPayload(body.data)
       if (input.ContentLength != null) h.push('content-length', '' + input.ContentLength)
-    } else if (chunked) {
-      const algorithm = this.#algorithm!
-      payload = awsChunked(body.stream!, algorithm)
-      const length = awsChunkedLength(body.length, algorithm)
+    } else if (chunked || signChunks) {
+      const algorithm = chunked ? this.#algorithm! : undefined
+      // The signature of the chunks depends on the one of the request
+      if (!signChunks) payload = awsChunked(body.stream!, algorithm)
+      const length = awsChunkedLength(body.length, algorithm, signChunks)
       if (length !== undefined) h.push('content-length', '' + length)
       if (body.length !== undefined) h.push('x-amz-decoded-content-length', '' + body.length)
-      h.push('x-amz-trailer', algorithm.header)
+      if (algorithm !== undefined) h.push('x-amz-trailer', algorithm.header)
       const i = h.indexOf('content-encoding')
       if (i === -1) h.push('content-encoding', 'aws-chunked')
       else h[i + 1] += ',aws-chunked'
-      this.#payloadHash = STREAMING_PAYLOAD
+      this.#payloadHash = !signChunks ? STREAMING_PAYLOAD : chunked ? STREAMING_SIGNED_PAYLOAD_TRAILER : STREAMING_SIGNED_PAYLOAD
     } else {
       payload = toBuffers(body.stream!)
       if (body.length !== undefined) h.push('content-length', '' + body.length)
@@ -425,15 +430,19 @@ class Call {
         h.push('x-amz-s3session-token', credentials.sessionToken!)
         credentials = { accessKeyId: credentials.accessKeyId, secretAccessKey: credentials.secretAccessKey }
       }
-      endpoint.signer.sign({
+      const time = Date.now() + client.clockOffset
+      const signature = endpoint.signer.sign({
         method,
         path: this.#path,
         query: this.#query,
         headers: h,
         payloadHash: this.#payloadHash,
         credentials,
-        time: Date.now() + client.clockOffset
+        time
       })
+      if (signChunks) {
+        payload = awsChunked(body.stream!, chunked ? this.#algorithm : undefined, new ChunkSigner(endpoint.signer, credentials, time, signature))
+      }
     } else if (chunked) {
       h.push('x-amz-content-sha256', this.#payloadHash)
     }
@@ -470,6 +479,12 @@ class Call {
     if (this.#checksum === '') this.#checksum = algorithm.oneShot(body === null ? Buffer.alloc(0) : body.data!)
     if (algorithm.header !== 'content-md5' || this.#input.ContentMD5 == null) h.push(algorithm.header, this.#checksum)
     return false
+  }
+
+  /** Whether the content of a stream must be signed, which is possible only in chunks. */
+  #mustSignChunks (): boolean {
+    return this.#client.payloadSigning === 'always' && this.#credentials !== null &&
+      this.#op.path !== PATH_WRITE_GET_OBJECT_RESPONSE && !(this.#endpoint.signer instanceof SignerV4a)
   }
 
   #hashPayload (data: Buffer): string {

@@ -2,6 +2,7 @@ import { fstatSync, ReadStream, statSync } from 'node:fs'
 import type { Readable } from 'node:stream'
 import type { ChecksumAlgorithmInfo } from './checksums.ts'
 import { toBuffer } from './serde.ts'
+import type { ChunkSigner } from './signer.ts'
 
 const noop = (): void => {}
 
@@ -52,54 +53,69 @@ export async function * toBuffers (source: AsyncIterable<Uint8Array | string> | 
 
 // S3 requires chunks of at least 8 KB. A fixed size makes the length of the encoded body predictable.
 const CHUNK = 64 * 1024
-const CHUNK_HEADER = CHUNK.toString(16) + '\r\n'
-const CHUNK_OVERHEAD = CHUNK_HEADER.length + 2
+const CHUNK_SIGNATURE = ';chunk-signature='
+const TRAILER_SIGNATURE = 'x-amz-trailer-signature:'
+const SIGNATURE_LENGTH = 64
 
-/** Length of the output of {@link awsChunked}, or undefined if it is not known in advance. */
-export function awsChunkedLength (length: number | undefined, checksum: ChecksumAlgorithmInfo): number | undefined {
-  if (length === undefined || checksum.length === 0) return undefined
+/**
+ * Length of the output of {@link awsChunked}, or undefined if it is not known in advance.
+ * Without a checksum there is no trailer.
+ */
+export function awsChunkedLength (length: number | undefined, checksum: ChecksumAlgorithmInfo | undefined, signed: boolean): number | undefined {
+  if (length === undefined || checksum?.length === 0) return undefined
+  const signature = signed ? CHUNK_SIGNATURE.length + SIGNATURE_LENGTH : 0
+  const chunkLength = (size: number): number => size.toString(16).length + signature + 2 + size + 2
   const rest = length % CHUNK
-  return Math.floor(length / CHUNK) * (CHUNK + CHUNK_OVERHEAD) +
-    (rest > 0 ? rest.toString(16).length + rest + 4 : 0) +
-    3 + checksum.header.length + 1 + checksum.length + 4
+  let total = Math.floor(length / CHUNK) * chunkLength(CHUNK) + (rest > 0 ? chunkLength(rest) : 0) + chunkLength(0)
+  if (checksum !== undefined) {
+    total += checksum.header.length + 1 + checksum.length + 2
+    if (signed) total += TRAILER_SIGNATURE.length + SIGNATURE_LENGTH + 2
+  }
+  return total
 }
 
 /**
- * Encodes a stream with `aws-chunked`, which allows to send the checksum at the end.
+ * Encodes a stream with `aws-chunked`, which allows to send the checksum at the end and to sign
+ * the content while it is sent.
  * The small chunks are merged together, to reduce both the overhead and the number of writes.
  */
-export async function * awsChunked (source: AsyncIterable<Uint8Array | string> | Blob, checksum: ChecksumAlgorithmInfo): AsyncGenerator<Buffer, void, undefined> {
-  const hasher = checksum.create()
+export async function * awsChunked (source: AsyncIterable<Uint8Array | string> | Blob, checksum: ChecksumAlgorithmInfo | undefined, signer?: ChunkSigner): AsyncGenerator<Buffer, void, undefined> {
+  const header = (data: Buffer): string =>
+    data.length.toString(16) + (signer === undefined ? '' : CHUNK_SIGNATURE + signer.chunk(data)) + '\r\n'
+  const start = CHUNK.toString(16).length + (signer === undefined ? 0 : CHUNK_SIGNATURE.length + SIGNATURE_LENGTH) + 2
+  const hasher = checksum?.create()
   let frame: Buffer | undefined
   let used = 0
   for await (const buffer of toBuffers(source)) {
-    hasher.update(buffer)
+    hasher?.update(buffer)
     let offset = 0
     while (offset < buffer.length) {
-      if (frame === undefined) {
-        frame = Buffer.allocUnsafeSlow(CHUNK + CHUNK_OVERHEAD)
-        frame.write(CHUNK_HEADER, 0, 'latin1')
-      }
+      frame ??= Buffer.allocUnsafeSlow(start + CHUNK + 2)
       const n = Math.min(CHUNK - used, buffer.length - offset)
-      buffer.copy(frame, CHUNK_HEADER.length + used, offset, offset + n)
+      buffer.copy(frame, start + used, offset, offset + n)
       offset += n
       used += n
       if (used === CHUNK) {
-        frame.write('\r\n', CHUNK_HEADER.length + CHUNK, 'latin1')
+        frame.write(header(frame.subarray(start, start + CHUNK)), 0, 'latin1')
+        frame.write('\r\n', start + CHUNK, 'latin1')
         yield frame
         frame = undefined
         used = 0
       }
     }
   }
-  const end = `0\r\n${checksum.header}:${hasher.digest()}\r\n\r\n`
-  if (frame === undefined || used === 0) {
-    yield Buffer.from(end)
-  } else {
-    yield Buffer.concat([
-      Buffer.from(used.toString(16) + '\r\n'),
-      frame.subarray(CHUNK_HEADER.length, CHUNK_HEADER.length + used),
-      Buffer.from('\r\n' + end)
-    ])
+
+  const last: Buffer[] = []
+  if (frame !== undefined) {
+    const data = frame.subarray(start, start + used)
+    last.push(Buffer.from(header(data)), data, Buffer.from('\r\n'))
   }
+  let end = header(Buffer.alloc(0))
+  if (checksum !== undefined) {
+    const value = hasher!.digest()
+    end += `${checksum.header}:${value}\r\n`
+    if (signer !== undefined) end += `${TRAILER_SIGNATURE}${signer.trailer(checksum.header, value)}\r\n`
+  }
+  last.push(Buffer.from(end + '\r\n'))
+  yield Buffer.concat(last)
 }

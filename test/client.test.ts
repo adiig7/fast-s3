@@ -1,7 +1,7 @@
 import { after, before, beforeEach, describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { hash } from 'node:crypto'
+import { createHmac, hash } from 'node:crypto'
 import { createReadStream, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -239,6 +239,73 @@ describe('request bodies', () => {
       })
     }
   }
+
+  /** Decodes signed chunks verifying all the signatures, as a server does. */
+  function verify ({ headers, body }: { headers: Record<string, string>, body: Buffer }): { data: Buffer, trailer: string } {
+    const [, scope, seed] = /Credential=[^/]+\/([^,]+),.*Signature=(\w+)/.exec(headers.authorization)!
+    const key = scope.split('/').reduce<any>((k, part) => createHmac('sha256', k).update(part).digest(), 'AWS4' + credentials.secretAccessKey)
+    let previous = seed
+    const check = (algorithm: string, hashes: string, signature: string): void => {
+      previous = createHmac('sha256', key).update([algorithm, headers['x-amz-date'], scope, previous, hashes].join('\n')).digest('hex')
+      assert.equal(signature, previous)
+    }
+    const chunks: Buffer[] = []
+    for (let i = 0; ;) {
+      const eol = body.indexOf('\r\n', i)
+      const [size, signature] = body.toString('latin1', i, eol).split(';chunk-signature=')
+      const end = eol + 2 + parseInt(size, 16)
+      const data = body.subarray(eol + 2, end)
+      check('AWS4-HMAC-SHA256-PAYLOAD', hash('sha256', '') + '\n' + hash('sha256', data), signature)
+      if (data.length === 0) {
+        const [trailer, rest] = body.toString('latin1', end).split('x-amz-trailer-signature:')
+        if (rest !== undefined) {
+          check('AWS4-HMAC-SHA256-TRAILER', hash('sha256', trailer.replace('\r\n', '\n')), rest.slice(0, 64))
+          assert.equal(rest.slice(64), '\r\n\r\n')
+        } else assert.equal(trailer, '\r\n')
+        return { data: Buffer.concat(chunks), trailer }
+      }
+      chunks.push(data)
+      assert.equal(body.toString('latin1', end, end + 2), '\r\n')
+      i = end + 2
+    }
+  }
+
+  for (const size of [0, 1, 65535, 65536, 65537, 1_000_000]) {
+    const data = Buffer.alloc(size, 'abcdefg')
+    for (const known of [true, false]) {
+      for (const checksum of [true, false]) {
+        test(`signed chunks: ${size} bytes, ${known ? 'known' : 'unknown'} length, ${checksum ? 'with' : 'without'} checksum`, async () => {
+          respond([200])
+          const client = server.client({ payloadSigning: 'always', requestChecksumCalculation: checksum ? 'WHEN_SUPPORTED' : 'WHEN_REQUIRED' })
+          await client.putObject({ ...input, Body: known ? new Blob([data]) : Readable.from(size === 0 ? [] : [data]) })
+          const { headers, body } = server.last()
+          const { data: decoded, trailer } = verify(server.last())
+          assert.ok(decoded.equals(data))
+          assert.equal(trailer, checksum ? `x-amz-checksum-crc32:${crc(data)}\r\n` : '\r\n')
+          assert.equal(headers['x-amz-trailer'], checksum ? 'x-amz-checksum-crc32' : undefined)
+          assert.equal(headers['content-encoding'], 'aws-chunked')
+          assert.equal(headers['x-amz-content-sha256'], 'STREAMING-AWS4-HMAC-SHA256-PAYLOAD' + (checksum ? '-TRAILER' : ''))
+          assert.equal(headers['x-amz-decoded-content-length'], known ? String(size) : undefined)
+          assert.equal(headers['content-length'], known ? String(body.length) : undefined)
+        })
+      }
+    }
+  }
+
+  test('signed chunks are signed again when retrying', async () => {
+    respond([500], [200])
+    server.requests = []
+    await server.client({ payloadSigning: 'always', maxAttempts: 2 }).putObject({ ...input, Body: new Blob(['abc']) })
+    assert.equal(server.requests.length, 2)
+    for (const request of server.requests) assert.equal(verify(request).data.toString(), 'abc')
+  })
+
+  test('anonymous requests cannot be signed', async () => {
+    respond([200])
+    await server.client({ payloadSigning: 'always', credentials: false }).putObject({ ...input, Body: new Blob(['abc']) })
+    assert.equal(server.last().headers['x-amz-content-sha256'], 'STREAMING-UNSIGNED-PAYLOAD-TRAILER')
+    assert.equal(decode(server.last().body).data.toString(), 'abc')
+  })
 
   test('part of a file', async () => {
     respond([200])
