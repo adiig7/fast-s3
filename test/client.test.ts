@@ -1,10 +1,11 @@
 import { after, before, beforeEach, describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { createHmac, hash } from 'node:crypto'
+import { createHmac, hash, randomBytes } from 'node:crypto'
 import { createReadStream, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createServer } from 'node:http'
 import { PassThrough, Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -213,7 +214,7 @@ describe('request bodies', () => {
     }
   }
 
-  for (const size of [0, 1, 65535, 65536, 65537, 131072, 1_000_000]) {
+  for (const size of [0, 1, 65537, 262143, 262144, 262145, 524288, 1_000_000]) {
     const data = Buffer.alloc(size, 'abcdefg')
     const file = join(dir, String(size))
     writeFileSync(file, data)
@@ -270,7 +271,7 @@ describe('request bodies', () => {
     }
   }
 
-  for (const size of [0, 1, 65535, 65536, 65537, 1_000_000]) {
+  for (const size of [0, 1, 262143, 262144, 262145, 1_000_000]) {
     const data = Buffer.alloc(size, 'abcdefg')
     for (const known of [true, false]) {
       for (const checksum of [true, false]) {
@@ -305,6 +306,72 @@ describe('request bodies', () => {
     await server.client({ payloadSigning: 'always', credentials: false }).putObject({ ...input, Body: new Blob(['abc']) })
     assert.equal(server.last().headers['x-amz-content-sha256'], 'STREAMING-UNSIGNED-PAYLOAD-TRAILER')
     assert.equal(decode(server.last().body).data.toString(), 'abc')
+  })
+
+  // The buffer of the chunks is reused only with the default dispatcher
+  for (const payloadSigning of ['auto', 'always'] as const) {
+    test(`the content is not overwritten before it is sent, payloadSigning ${payloadSigning}`, async () => {
+      const received: Array<{ headers: any, body: Buffer }> = []
+      const slow = createServer(async (req, res) => {
+        const chunks: Buffer[] = []
+        let read = 0
+        for await (const chunk of req) {
+          chunks.push(chunk)
+          // Slow enough to fill all the buffers between the client and the server
+          if ((read += chunk.length) > 1024 * 1024) { read = 0; await sleep(5) }
+        }
+        received.push({ headers: req.headers, body: Buffer.concat(chunks) })
+        res.end()
+      })
+      slow.listen(0, '127.0.0.1')
+      await once(slow, 'listening')
+      const client = new S3Client({ endpoint: `http://127.0.0.1:${(slow.address() as any).port}`, region: 'us-east-1', credentials, forcePathStyle: true, payloadSigning })
+      try {
+        const data = randomBytes(20_000_000)
+        const split = function * (size: number): Generator<Buffer> { for (let i = 0; i < data.length; i += size) yield data.subarray(i, i + size) }
+        for (const Body of [Readable.from(split(65536)), Readable.from(split(1000), { objectMode: false }), Readable.from(split(700_000)), new Blob([data])]) {
+          await client.putObject({ ...input, Body, ContentLength: data.length })
+          const request = received.pop()!
+          const { data: decoded } = payloadSigning === 'always' ? verify(request) : decode(request.body)
+          assert.ok(decoded.equals(data))
+        }
+      } finally {
+        await client.destroy()
+        slow.close()
+      }
+    })
+  }
+
+  test('streams in any state', async () => {
+    respond([200])
+    const send = async (Body: Readable): Promise<string> => {
+      await server.client().putObject({ ...input, Body })
+      return decode(server.last().body).data.toString()
+    }
+    const paused = Readable.from(['a', 'b'])
+    paused.pause()
+    assert.equal(await send(paused), 'ab')
+    const encoded = Readable.from([Buffer.from('é')], { objectMode: false })
+    encoded.setEncoding('utf8')
+    assert.equal(await send(encoded), 'é')
+    const listened = Readable.from(['a', 'b'])
+    listened.on('readable', () => {})
+    assert.equal(await send(listened), 'ab')
+    const destroyed = Readable.from(['a'])
+    destroyed.destroy()
+    await assert.rejects(send(destroyed), { code: 'ERR_STREAM_PREMATURE_CLOSE' })
+    const errored = new PassThrough()
+    errored.on('error', () => {})
+    errored.destroy(new Error('kaboom'))
+    await assert.rejects(send(errored), /kaboom/)
+  })
+
+  test('content which does not match its length', async () => {
+    respond([200])
+    for (const length of [1, 299_999, 300_001, 600_000]) {
+      const Body = Readable.from([Buffer.alloc(100_000), Buffer.alloc(200_000)])
+      await assert.rejects(server.client().putObject({ ...input, Body, ContentLength: length }), { code: 'UND_ERR_REQ_CONTENT_LENGTH_MISMATCH' })
+    }
   })
 
   test('part of a file', async () => {

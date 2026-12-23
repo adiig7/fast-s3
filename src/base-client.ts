@@ -79,7 +79,11 @@ export class BaseClient {
   clockOffset: number
   /** @internal Set when running in AWS Lambda, to propagate the X-Ray traces. */
   readonly tracing: boolean
-  #ownDispatcher: boolean
+  /**
+   * @internal Our dispatcher asks for the next chunk of a body only after the previous one has been
+   * written, if it is larger than the buffer of the socket. The others could keep a reference to it.
+   */
+  readonly ownDispatcher: boolean
   #endpoints = new Map<string, Endpoint>()
   #regions = new Map<string, string>()
   #sessions = new Map<string, CredentialsCache>()
@@ -97,7 +101,7 @@ export class BaseClient {
     this.userAgent = `fast-s3/${VERSION} node/${process.versions.node}` +
       (this.config.userAgentAppId ? ` app/${this.config.userAgentAppId}` : '') +
       (options.customUserAgent ? ` ${options.customUserAgent}` : '')
-    this.#ownDispatcher = options.dispatcher === undefined
+    this.ownDispatcher = options.dispatcher === undefined
     this.dispatcher = options.dispatcher ?? new Agent({
       connections: options.connections ?? 128,
       pipelining: 1,
@@ -116,12 +120,12 @@ export class BaseClient {
 
   /** Waits for the pending requests and closes all the connections. */
   async close (): Promise<void> {
-    if (this.#ownDispatcher) await this.dispatcher.close()
+    if (this.ownDispatcher) await this.dispatcher.close()
   }
 
   /** Closes all the connections immediately. */
   async destroy (): Promise<void> {
-    if (this.#ownDispatcher) await this.dispatcher.destroy()
+    if (this.ownDispatcher) await this.dispatcher.destroy()
   }
 
   async [Symbol.asyncDispose] (): Promise<void> {
@@ -403,7 +407,7 @@ class Call {
     } else if (chunked || signChunks) {
       const algorithm = chunked ? this.#algorithm! : undefined
       // The signature of the chunks depends on the one of the request
-      if (!signChunks) payload = awsChunked(body.stream!, algorithm)
+      if (!signChunks) payload = awsChunked(body.stream!, algorithm, { length: body.length, reuse: client.ownDispatcher })
       const length = awsChunkedLength(body.length, algorithm, signChunks)
       if (length !== undefined) h.push('content-length', '' + length)
       if (body.length !== undefined) h.push('x-amz-decoded-content-length', '' + body.length)
@@ -441,7 +445,11 @@ class Call {
         time
       })
       if (signChunks) {
-        payload = awsChunked(body.stream!, chunked ? this.#algorithm : undefined, new ChunkSigner(endpoint.signer, credentials, time, signature))
+        payload = awsChunked(body.stream!, chunked ? this.#algorithm : undefined, {
+          length: body.length,
+          signer: new ChunkSigner(endpoint.signer, credentials, time, signature),
+          reuse: client.ownDispatcher
+        })
       }
     } else if (chunked) {
       h.push('x-amz-content-sha256', this.#payloadHash)

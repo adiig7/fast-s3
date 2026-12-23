@@ -1,5 +1,5 @@
 import { fstatSync, ReadStream, statSync } from 'node:fs'
-import type { Readable } from 'node:stream'
+import { finished, Readable } from 'node:stream'
 import type { ChecksumAlgorithmInfo } from './checksums.ts'
 import { toBuffer } from './serde.ts'
 import type { ChunkSigner } from './signer.ts'
@@ -51,8 +51,55 @@ export async function * toBuffers (source: AsyncIterable<Uint8Array | string> | 
   for await (const chunk of iterable) yield toBuffer(chunk)
 }
 
+/**
+ * Reads a stream with its events. The async iterator of the streams joins all the buffered data
+ * with a copy, which here would be copied again.
+ */
+async function * readChunks (stream: Readable): AsyncGenerator<Uint8Array | string, void, undefined> {
+  let queue: Array<Uint8Array | string> = []
+  let queued = 0
+  let done = false
+  let error: Error | null | undefined
+  let wake = noop
+  const onData = (chunk: Uint8Array | string): void => {
+    queue.push(chunk)
+    queued += chunk.length
+    if (queued >= CHUNK) stream.pause()
+    wake()
+  }
+  const cleanup = finished(stream, { writable: false }, (err) => {
+    error = err
+    done = true
+    wake()
+  })
+  stream.on('data', onData)
+  try {
+    for (;;) {
+      if (queue.length > 0) {
+        const chunks = queue
+        queue = []
+        queued = 0
+        for (const chunk of chunks) yield chunk
+      } else if (done) {
+        if (error != null) throw error
+        return
+      } else {
+        const ready = new Promise<void>((resolve) => { wake = resolve })
+        stream.resume()
+        await ready
+      }
+    }
+  } finally {
+    cleanup()
+    stream.off('data', onData)
+    if (!done) stream.destroy()
+  }
+}
+
 // S3 requires chunks of at least 8 KB. A fixed size makes the length of the encoded body predictable.
-const CHUNK = 64 * 1024
+// Each chunk is a single write on the socket: with TLS a few large writes are much faster than many small ones,
+// even if the content has to be copied. More than this is only slightly faster, and uses more memory.
+const CHUNK = 256 * 1024
 const CHUNK_SIGNATURE = ';chunk-signature='
 const TRAILER_SIGNATURE = 'x-amz-trailer-signature:'
 const SIGNATURE_LENGTH = 64
@@ -61,12 +108,12 @@ const SIGNATURE_LENGTH = 64
  * Length of the output of {@link awsChunked}, or undefined if it is not known in advance.
  * Without a checksum there is no trailer.
  */
-export function awsChunkedLength (length: number | undefined, checksum: ChecksumAlgorithmInfo | undefined, signed: boolean): number | undefined {
+export function awsChunkedLength (length: number | undefined, checksum: ChecksumAlgorithmInfo | undefined, signed: boolean, chunkSize = CHUNK): number | undefined {
   if (length === undefined || checksum?.length === 0) return undefined
   const signature = signed ? CHUNK_SIGNATURE.length + SIGNATURE_LENGTH : 0
   const chunkLength = (size: number): number => size.toString(16).length + signature + 2 + size + 2
-  const rest = length % CHUNK
-  let total = Math.floor(length / CHUNK) * chunkLength(CHUNK) + (rest > 0 ? chunkLength(rest) : 0) + chunkLength(0)
+  const rest = length % chunkSize
+  let total = Math.floor(length / chunkSize) * chunkLength(chunkSize) + (rest > 0 ? chunkLength(rest) : 0) + chunkLength(0)
   if (checksum !== undefined) {
     total += checksum.header.length + 1 + checksum.length + 2
     if (signed) total += TRAILER_SIGNATURE.length + SIGNATURE_LENGTH + 2
@@ -74,39 +121,60 @@ export function awsChunkedLength (length: number | undefined, checksum: Checksum
   return total
 }
 
+export interface AwsChunkedOptions {
+  /** Length of the content if known, to not allocate more memory than needed. */
+  length?: number | undefined
+  /** Signs each chunk. */
+  signer?: ChunkSigner | undefined
+  /** Use the same buffer for all the chunks. Each one must have been sent before asking for the next. */
+  reuse?: boolean | undefined
+  chunkSize?: number | undefined
+}
+
 /**
  * Encodes a stream with `aws-chunked`, which allows to send the checksum at the end and to sign
  * the content while it is sent.
- * The small chunks are merged together, to reduce both the overhead and the number of writes.
+ * The content is copied in chunks of a fixed size, to reduce both the overhead and the number of writes.
  */
-export async function * awsChunked (source: AsyncIterable<Uint8Array | string> | Blob, checksum: ChecksumAlgorithmInfo | undefined, signer?: ChunkSigner): AsyncGenerator<Buffer, void, undefined> {
+export async function * awsChunked (source: AsyncIterable<Uint8Array | string> | Blob, checksum: ChecksumAlgorithmInfo | undefined, options: AwsChunkedOptions = {}): AsyncGenerator<Buffer, void, undefined> {
+  const { length, signer, reuse = false, chunkSize = CHUNK } = options
   const header = (data: Buffer): string =>
     data.length.toString(16) + (signer === undefined ? '' : CHUNK_SIGNATURE + signer.chunk(data)) + '\r\n'
-  const start = CHUNK.toString(16).length + (signer === undefined ? 0 : CHUNK_SIGNATURE.length + SIGNATURE_LENGTH) + 2
+  const start = chunkSize.toString(16).length + (signer === undefined ? 0 : CHUNK_SIGNATURE.length + SIGNATURE_LENGTH) + 2
   const hasher = checksum?.create()
   let frame: Buffer | undefined
   let used = 0
-  for await (const buffer of toBuffers(source)) {
+  let remaining = length ?? Infinity
+  // The streams which already have a listener for 'readable' do not emit 'data'
+  const chunks = source instanceof Readable && source.listenerCount('readable') === 0 ? readChunks(source) : toBuffers(source)
+  for await (const chunk of chunks) {
+    const buffer = toBuffer(chunk)
     hasher?.update(buffer)
     let offset = 0
     while (offset < buffer.length) {
-      frame ??= Buffer.allocUnsafeSlow(start + CHUNK + 2)
-      const n = Math.min(CHUNK - used, buffer.length - offset)
+      if (frame === undefined) {
+        // If there is more content than expected the length does not match anyway, but it must not be lost
+        frame = Buffer.allocUnsafeSlow(start + (remaining > 0 ? Math.min(remaining, chunkSize) : chunkSize) + 2)
+      } else if (start + used + 2 === frame.length) {
+        frame = Buffer.concat([frame], start + chunkSize + 2)
+      }
+      const n = Math.min(frame.length - start - used - 2, buffer.length - offset)
       buffer.copy(frame, start + used, offset, offset + n)
       offset += n
       used += n
-      if (used === CHUNK) {
-        frame.write(header(frame.subarray(start, start + CHUNK)), 0, 'latin1')
-        frame.write('\r\n', start + CHUNK, 'latin1')
+      if (used === chunkSize) {
+        frame.write(header(frame.subarray(start, start + chunkSize)), 0, 'latin1')
+        frame.write('\r\n', start + chunkSize, 'latin1')
+        remaining -= chunkSize
         yield frame
-        frame = undefined
+        if (!reuse) frame = undefined
         used = 0
       }
     }
   }
 
   const last: Buffer[] = []
-  if (frame !== undefined) {
+  if (frame !== undefined && used > 0) {
     const data = frame.subarray(start, start + used)
     last.push(Buffer.from(header(data)), data, Buffer.from('\r\n'))
   }

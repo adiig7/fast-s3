@@ -116,11 +116,11 @@ describe('signed chunks match the examples of the AWS documentation', () => {
       const checksum = algorithm === undefined ? undefined : new ChecksumRegistry().get(algorithm)
       const signer = new ChunkSigner(new Signer('us-east-1', 's3'), example, Date.parse('2013-05-24T00:00:00Z'), seed)
       const chunks: Buffer[] = []
-      for await (const chunk of awsChunked(new Blob([data]), checksum, signer)) chunks.push(chunk)
+      for await (const chunk of awsChunked(new Blob([data]), checksum, { length: data.length, signer, chunkSize: 65536 })) chunks.push(chunk)
       const body = Buffer.concat(chunks)
       assert.deepEqual(body.toString('latin1').match(/(?<=signature[=:])[0-9a-f]{64}/g), signatures)
       assert.equal(body.length, length)
-      assert.equal(awsChunkedLength(data.length, checksum, true), length)
+      assert.equal(awsChunkedLength(data.length, checksum, true, 65536), length)
     })
   }
 })
