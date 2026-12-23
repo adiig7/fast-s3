@@ -1,7 +1,8 @@
 import { fstatSync, ReadStream, statSync } from 'node:fs'
-import type { Readable } from 'node:stream'
+import { finished, Readable } from 'node:stream'
 import type { ChecksumAlgorithmInfo } from './checksums.ts'
 import { toBuffer } from './serde.ts'
+import type { ChunkSigner } from './signer.ts'
 
 const noop = (): void => {}
 
@@ -45,61 +46,150 @@ function streamLength (stream: unknown): number | undefined {
   }
 }
 
-export async function * toBuffers (source: AsyncIterable<Uint8Array | string> | Blob): AsyncGenerator<Buffer, void, undefined> {
-  const iterable = source instanceof Blob ? source.stream() as unknown as AsyncIterable<Uint8Array> : source
-  for await (const chunk of iterable) yield toBuffer(chunk)
+/** The content of a body. The length, if known, is only used to choose how to read it. */
+export function toBuffers (source: AsyncIterable<Uint8Array | string> | Blob, length?: number): AsyncGenerator<Buffer, void, undefined> {
+  // The streams which already have a listener for 'readable' do not emit 'data'
+  if (source instanceof Readable && source.listenerCount('readable') === 0) return readStream(source, length)
+  return readIterable(source instanceof Blob ? source.stream() as unknown as AsyncIterable<Uint8Array> : source)
 }
 
-// S3 requires chunks of at least 8 KB. A fixed size makes the length of the encoded body predictable.
-const CHUNK = 64 * 1024
-const CHUNK_HEADER = CHUNK.toString(16) + '\r\n'
-const CHUNK_OVERHEAD = CHUNK_HEADER.length + 2
-
-/** Length of the output of {@link awsChunked}, or undefined if it is not known in advance. */
-export function awsChunkedLength (length: number | undefined, checksum: ChecksumAlgorithmInfo): number | undefined {
-  if (length === undefined || checksum.length === 0) return undefined
-  const rest = length % CHUNK
-  return Math.floor(length / CHUNK) * (CHUNK + CHUNK_OVERHEAD) +
-    (rest > 0 ? rest.toString(16).length + rest + 4 : 0) +
-    3 + checksum.header.length + 1 + checksum.length + 4
+async function * readIterable (source: AsyncIterable<Uint8Array | string>): AsyncGenerator<Buffer, void, undefined> {
+  for await (const chunk of source) yield toBuffer(chunk)
 }
 
 /**
- * Encodes a stream with `aws-chunked`, which allows to send the checksum at the end.
- * The small chunks are merged together, to reduce both the overhead and the number of writes.
+ * Reads a stream with its events. The async iterator of the streams joins all the buffered data
+ * with a copy, which here would be copied again.
  */
-export async function * awsChunked (source: AsyncIterable<Uint8Array | string> | Blob, checksum: ChecksumAlgorithmInfo): AsyncGenerator<Buffer, void, undefined> {
-  const hasher = checksum.create()
+async function * readStream (stream: Readable, length = Infinity): AsyncGenerator<Buffer, void, undefined> {
+  let queue: Array<Uint8Array | string> = []
+  let queued = 0
+  let done = false
+  let error: Error | null | undefined
+  let wake = noop
+  const onData = (chunk: Uint8Array | string): void => {
+    queue.push(chunk)
+    queued += chunk.length
+    if (queued >= CHUNK) stream.pause()
+    wake()
+  }
+  const cleanup = finished(stream, { writable: false }, (err) => {
+    error = err
+    done = true
+    wake()
+  })
+  stream.on('data', onData)
+  // By default the files are read 64 KB at a time. Asking for more increases the size of all the reads:
+  // it returns nothing, and if there is something already it is emitted too.
+  if (stream instanceof ReadStream && Math.min(length, CHUNK) > stream.readableHighWaterMark) stream.read(CHUNK)
+  try {
+    for (;;) {
+      if (queue.length > 0) {
+        const chunks = queue
+        queue = []
+        queued = 0
+        for (const chunk of chunks) yield toBuffer(chunk)
+      } else if (done) {
+        if (error != null) throw error
+        return
+      } else {
+        const ready = new Promise<void>((resolve) => { wake = resolve })
+        stream.resume()
+        await ready
+      }
+    }
+  } finally {
+    cleanup()
+    stream.off('data', onData)
+    if (!done) stream.destroy()
+  }
+}
+
+// S3 requires chunks of at least 8 KB. A fixed size makes the length of the encoded body predictable.
+// Each chunk is a single write on the socket: with TLS a few large writes are much faster than many small ones,
+// even if the content has to be copied. More than this is only slightly faster, and uses more memory.
+const CHUNK = 256 * 1024
+const CHUNK_SIGNATURE = ';chunk-signature='
+const TRAILER_SIGNATURE = 'x-amz-trailer-signature:'
+const SIGNATURE_LENGTH = 64
+
+/**
+ * Length of the output of {@link awsChunked}, or undefined if it is not known in advance.
+ * Without a checksum there is no trailer.
+ */
+export function awsChunkedLength (length: number | undefined, checksum: ChecksumAlgorithmInfo | undefined, signed: boolean, chunkSize = CHUNK): number | undefined {
+  if (length === undefined || checksum?.length === 0) return undefined
+  const signature = signed ? CHUNK_SIGNATURE.length + SIGNATURE_LENGTH : 0
+  const chunkLength = (size: number): number => size.toString(16).length + signature + 2 + size + 2
+  const rest = length % chunkSize
+  let total = Math.floor(length / chunkSize) * chunkLength(chunkSize) + (rest > 0 ? chunkLength(rest) : 0) + chunkLength(0)
+  if (checksum !== undefined) {
+    total += checksum.header.length + 1 + checksum.length + 2
+    if (signed) total += TRAILER_SIGNATURE.length + SIGNATURE_LENGTH + 2
+  }
+  return total
+}
+
+export interface AwsChunkedOptions {
+  /** Length of the content if known, to not allocate more memory than needed. */
+  length?: number | undefined
+  /** Signs each chunk. */
+  signer?: ChunkSigner | undefined
+  /** Use the same buffer for all the chunks. Each one must have been sent before asking for the next. */
+  reuse?: boolean | undefined
+  chunkSize?: number | undefined
+}
+
+/**
+ * Encodes a stream with `aws-chunked`, which allows to send the checksum at the end and to sign
+ * the content while it is sent.
+ * The content is copied in chunks of a fixed size, to reduce both the overhead and the number of writes.
+ */
+export async function * awsChunked (source: AsyncIterable<Uint8Array | string> | Blob, checksum: ChecksumAlgorithmInfo | undefined, options: AwsChunkedOptions = {}): AsyncGenerator<Buffer, void, undefined> {
+  const { length, signer, reuse = false, chunkSize = CHUNK } = options
+  const header = (data: Buffer): string =>
+    data.length.toString(16) + (signer === undefined ? '' : CHUNK_SIGNATURE + signer.chunk(data)) + '\r\n'
+  const start = chunkSize.toString(16).length + (signer === undefined ? 0 : CHUNK_SIGNATURE.length + SIGNATURE_LENGTH) + 2
+  const hasher = checksum?.create()
   let frame: Buffer | undefined
   let used = 0
-  for await (const buffer of toBuffers(source)) {
-    hasher.update(buffer)
+  let remaining = length ?? Infinity
+  for await (const buffer of toBuffers(source, length)) {
+    hasher?.update(buffer)
     let offset = 0
     while (offset < buffer.length) {
       if (frame === undefined) {
-        frame = Buffer.allocUnsafeSlow(CHUNK + CHUNK_OVERHEAD)
-        frame.write(CHUNK_HEADER, 0, 'latin1')
+        // If there is more content than expected the length does not match anyway, but it must not be lost
+        frame = Buffer.allocUnsafeSlow(start + (remaining > 0 ? Math.min(remaining, chunkSize) : chunkSize) + 2)
+      } else if (start + used + 2 === frame.length) {
+        frame = Buffer.concat([frame], start + chunkSize + 2)
       }
-      const n = Math.min(CHUNK - used, buffer.length - offset)
-      buffer.copy(frame, CHUNK_HEADER.length + used, offset, offset + n)
+      const n = Math.min(frame.length - start - used - 2, buffer.length - offset)
+      buffer.copy(frame, start + used, offset, offset + n)
       offset += n
       used += n
-      if (used === CHUNK) {
-        frame.write('\r\n', CHUNK_HEADER.length + CHUNK, 'latin1')
+      if (used === chunkSize) {
+        frame.write(header(frame.subarray(start, start + chunkSize)), 0, 'latin1')
+        frame.write('\r\n', start + chunkSize, 'latin1')
+        remaining -= chunkSize
         yield frame
-        frame = undefined
+        if (!reuse) frame = undefined
         used = 0
       }
     }
   }
-  const end = `0\r\n${checksum.header}:${hasher.digest()}\r\n\r\n`
-  if (frame === undefined || used === 0) {
-    yield Buffer.from(end)
-  } else {
-    yield Buffer.concat([
-      Buffer.from(used.toString(16) + '\r\n'),
-      frame.subarray(CHUNK_HEADER.length, CHUNK_HEADER.length + used),
-      Buffer.from('\r\n' + end)
-    ])
+
+  const last: Buffer[] = []
+  if (frame !== undefined && used > 0) {
+    const data = frame.subarray(start, start + used)
+    last.push(Buffer.from(header(data)), data, Buffer.from('\r\n'))
   }
+  let end = header(Buffer.alloc(0))
+  if (checksum !== undefined) {
+    const value = hasher!.digest()
+    end += `${checksum.header}:${value}\r\n`
+    if (signer !== undefined) end += `${TRAILER_SIGNATURE}${signer.trailer(checksum.header, value)}\r\n`
+  }
+  last.push(Buffer.from(end + '\r\n'))
+  yield Buffer.concat(last)
 }

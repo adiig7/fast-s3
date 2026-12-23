@@ -8,7 +8,9 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { createPresignedPost } from '@aws-sdk/s3-presigned-post'
 import { CaptureServer, credentials } from './helpers/capture.ts'
 import { makeInput, operationNames } from './helpers/model.ts'
-import { Signer, SignerV4a } from '../src/signer.ts'
+import { awsChunked, awsChunkedLength } from '../src/body.ts'
+import { ChecksumRegistry } from '../src/checksums.ts'
+import { ChunkSigner, Signer, SignerV4a } from '../src/signer.ts'
 
 class Sha256 {
   #hash
@@ -78,6 +80,48 @@ test('strings longer than the internal buffer', () => {
   for (const length of [0, 1, 63, 64, 400, 448, 1000, 100_000]) {
     const data = 'é'.repeat(length)
     assert.equal(signer.signString(data, credentials, date), hmac(key, data).toString('hex'), String(length))
+  }
+})
+
+describe('signed chunks match the examples of the AWS documentation', () => {
+  const example = { accessKeyId: 'AKIAIOSFODNN7EXAMPLE', secretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY' }
+  const data = Buffer.alloc(66560, 'a')
+  const cases = [
+    {
+      name: 'without a trailer',
+      algorithm: undefined,
+      length: 66824,
+      seed: '4f232c4386841ef735655705268965c44a0e4690baa4adea153f7db9fa80a0a9',
+      signatures: [
+        'ad80c730a21e5b8d04586a2213dd63b9a0e99e0e2307b0ade35a65485a288648',
+        '0055627c9e194cb4542bae2aa5492e3c1575bbb81b612b7d234b86a503ef5497',
+        'b6c6ea8a5354eaf15b3cb7646744f4275b71ea724fed81ceb9323e279d449df9'
+      ]
+    },
+    {
+      name: 'with a trailer',
+      algorithm: 'CRC32C',
+      length: 66946,
+      seed: '106e2a8a18243abcf37539882f36619c00e2dfc72633413f02d3b74544bfeb8e',
+      signatures: [
+        'b474d8862b1487a5145d686f57f013e54db672cee1c953b3010fb58501ef5aa2',
+        '1c1344b170168f8e65b41376b44b20fe354e373826ccbbe2c1d40a8cae51e5c7',
+        '2ca2aba2005185cf7159c6277faf83795951dd77a3a99e6e65d5c9f85863f992',
+        'd81f82fc3505edab99d459891051a732e8730629a2e4a59689829ca17fe2e435'
+      ]
+    }
+  ]
+  for (const { name, algorithm, length, seed, signatures } of cases) {
+    test(name, async () => {
+      const checksum = algorithm === undefined ? undefined : new ChecksumRegistry().get(algorithm)
+      const signer = new ChunkSigner(new Signer('us-east-1', 's3'), example, Date.parse('2013-05-24T00:00:00Z'), seed)
+      const chunks: Buffer[] = []
+      for await (const chunk of awsChunked(new Blob([data]), checksum, { length: data.length, signer, chunkSize: 65536 })) chunks.push(chunk)
+      const body = Buffer.concat(chunks)
+      assert.deepEqual(body.toString('latin1').match(/(?<=signature[=:])[0-9a-f]{64}/g), signatures)
+      assert.equal(body.length, length)
+      assert.equal(awsChunkedLength(data.length, checksum, true, 65536), length)
+    })
   }
 })
 

@@ -107,7 +107,7 @@ export async function upload (client: BaseClient, input: UploadInput, options: U
   }
   const parts: AsyncIterator<Part> | Iterator<Part> = body.data !== null
     ? splitBuffer(body.data, partSize)
-    : splitStream(toBuffers(body.stream!), partSize)
+    : splitStream(toBuffers(body.stream!, total), partSize)
 
   const finish = async (result: any, location: string): Promise<UploadOutput> => {
     if (tags !== undefined && tags.length > 0) {

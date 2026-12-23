@@ -67,6 +67,18 @@ describe('objects', () => {
     })
   }
 
+  for (const requestChecksumCalculation of ['WHEN_SUPPORTED', 'WHEN_REQUIRED'] as const) {
+    test(`signed chunks, checksum ${requestChecksumCalculation}`, async () => {
+      const client = new S3Client({ endpoint: rustfs.endpoint, credentials: rustfs.credentials, region: 'us-east-1', forcePathStyle: true, payloadSigning: 'always', requestChecksumCalculation })
+      const data = randomBytes(200_000)
+      await client.putObject({ Bucket, Key: 'signed', Body: Readable.from([data]), ContentLength: data.length })
+      const get = await client.getObject({ Bucket, Key: 'signed' })
+      assert.ok(data.equals(await get.Body!.bytes()))
+      assert.ok(!get.ContentEncoding?.includes('aws-chunked'))
+      await client.close()
+    })
+  }
+
   test('ranges and conditions', async () => {
     const { ETag } = await s3.putObject({ Bucket, Key: 'range', Body: '0123456789' })
     const part = await s3.getObject({ Bucket, Key: 'range', Range: 'bytes=2-4' })
