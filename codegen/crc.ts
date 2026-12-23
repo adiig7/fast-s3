@@ -7,6 +7,12 @@ import wabtInit from 'wabt'
 const TABLES_64 = 0
 const TABLES_32 = 32768
 
+function tree (type: 'i32' | 'i64', terms: string[]): string {
+  if (terms.length === 1) return terms[0]
+  const half = terms.length >> 1
+  return `(${type}.xor ${tree(type, terms.slice(0, half))} ${tree(type, terms.slice(half))})`
+}
+
 function lookups (type: 'i32' | 'i64'): string {
   const size = type === 'i64' ? 8 : 4
   const base = type === 'i64' ? TABLES_64 : TABLES_32
@@ -17,7 +23,8 @@ function lookups (type: 'i32' | 'i64'): string {
     const byte = `(i32.wrap_i64 (i64.and (i64.shr_u (local.get ${word}) (i64.const ${shift})) (i64.const 255)))`
     terms.push(`(${type}.load offset=${base + (15 - i) * 256 * size} (i32.mul ${byte} (i32.const ${size})))`)
   }
-  return terms.reduce((a, b) => `(${type}.xor ${a}\n ${b})`)
+  // Only the first `size` bytes depend on the CRC: the lookups of the others do not wait for it
+  return `(${type}.xor ${tree(type, terms.slice(size))} ${tree(type, terms.slice(0, size))})`
 }
 
 function crc (name: string, type: 'i32' | 'i64'): string {
