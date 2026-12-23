@@ -23,7 +23,8 @@ the AWS SDK, see [Performance](#performance).
   - [Use a proxy or a mock](#use-a-proxy-or-a-mock)
   - [Observe or change the requests](#observe-or-change-the-requests)
   - [Trace the operations](#trace-the-operations)
-  - [Migrate from the AWS SDK](#migrate-from-the-aws-sdk)
+  - [Migrate from the AWS SDK v3](#migrate-from-the-aws-sdk-v3)
+  - [Migrate from the AWS SDK v2](#migrate-from-the-aws-sdk-v2)
 - [Reference](#reference)
   - [Client options](#client-options)
   - [Request options](#request-options)
@@ -307,12 +308,12 @@ the upload. With `bindStore()`, the spans of the requests can be children of the
 spans of the operations children of the one of the upload. The channels are exported as `operationChannel` and
 `uploadChannel` too.
 
-### Migrate from the AWS SDK
+### Migrate from the AWS SDK v3
 
 There are no commands and no middleware: each operation is a method, with the second argument for the request options.
 The inputs and the outputs do not change.
 
-| AWS SDK | fast-s3 |
+| AWS SDK v3 | fast-s3 |
 | --- | --- |
 | `client.send(new GetObjectCommand(input), { abortSignal })` | `s3.getObject(input, { signal })` |
 | `Body.transformToString()` | `Body.text()` |
@@ -329,6 +330,50 @@ The inputs and the outputs do not change.
 
 The environment variables, the shared config files and the default credentials chain work as in the AWS SDK.
 Providers from `@aws-sdk/credential-providers` can be passed as `credentials`.
+
+Check the [differences](#differences-from-the-aws-sdk) before switching.
+
+### Migrate from the AWS SDK v2
+
+The operations are methods of the client as in v2, but they return a promise directly and there are no callbacks.
+The inputs and the outputs are the ones of v3.
+
+```ts
+// AWS SDK v2
+const { Body } = await s3.getObject({ Bucket, Key }).promise()
+const text = Body.toString()
+
+// fast-s3
+const { Body } = await s3.getObject({ Bucket, Key })
+const text = await Body!.text()
+```
+
+| AWS SDK v2 | fast-s3 |
+| --- | --- |
+| `s3.getObject(input).promise()` | `s3.getObject(input)` |
+| `s3.getObject(input).createReadStream()` | `(await s3.getObject(input)).Body` |
+| `s3.upload(input, { partSize, queueSize }).promise()` | `s3.upload(input, { partSize, queueSize })` |
+| `upload.on('httpUploadProgress', fn)` | `s3.upload(input, { onProgress: fn })` |
+| `request.abort()`, `upload.abort()` | the `signal` option, as the second argument |
+| `s3.listObjectsV2(input).eachPage(fn)` | `for await (const page of s3.paginateListObjectsV2(input))` |
+| `s3.waitFor('objectExists', input).promise()` | `s3.waitUntilObjectExists(input, { maxWaitTime })` |
+| `s3.getSignedUrl('getObject', { ...input, Expires })` | `await s3.presign('getObject', input, { expiresIn })` |
+| `s3.createPresignedPost({ Bucket, Fields: { key } })` | `await s3.createPresignedPost({ Bucket, Key })` |
+| `err.code`, `err.statusCode` | `err.name`, `err.$metadata.httpStatusCode` |
+| `accessKeyId` and `secretAccessKey` options | `credentials: { accessKeyId, secretAccessKey }` |
+| `s3ForcePathStyle` | `forcePathStyle` |
+| `maxRetries: 3` | `maxAttempts: 4`, as it includes the first attempt |
+
+Some differences do not cause an error at the call, so look for them in your code:
+
+- **`Body` is a stream, not a `Buffer`.** Use `await Body.bytes()` to get all the content, and always consume or
+  destroy it.
+- **Empty lists are `undefined`.** v2 returns `[]` for `Contents` when a bucket is empty, so use
+  `page.Contents ?? []`.
+- **`putObject()` with a stream needs its length.** It is detected for the files opened with `createReadStream()`,
+  otherwise set `ContentLength` or use `upload()`.
+- **The redirects to another region are not followed**, unless `followRegionRedirects` is `true`.
+- **There are 3 attempts by default**, while v2 makes 4.
 
 Check the [differences](#differences-from-the-aws-sdk) before switching.
 
@@ -370,7 +415,7 @@ All the options of `new S3Client(options)` are optional. The types are in [`src/
 | `requestChecksumCalculation` | `'WHEN_SUPPORTED'` | `'WHEN_SUPPORTED'` or `'WHEN_REQUIRED'` |
 | `responseChecksumValidation` | `'WHEN_SUPPORTED'` | `'WHEN_SUPPORTED'` or `'WHEN_REQUIRED'` |
 | `checksumAlgorithms` | | Additional, or replacement, checksum algorithms: an object of classes with the `update(chunk)` and `digest()` methods, by name of the algorithm |
-| `payloadSigning` | `'auto'` | Whether to include the SHA-256 of the content in the signature: `'auto'`, `'always'` or `'never'`. `'auto'` does it only for unencrypted connections |
+| `payloadSigning` | `'auto'` | Whether to include the SHA-256 of the content in the signature: `'auto'`, `'always'` or `'never'`. `'auto'` does it only for unencrypted connections, and never for streams. With `'always'` the streams are sent in signed chunks |
 
 #### Retries
 
@@ -475,7 +520,9 @@ clients and compares them. The behavior differs in a few places, mostly to avoid
 - **The payload is not always hashed.** The SHA-256 of the content is included in the signature only over plain HTTP,
   and for the configuration documents. Over TLS the content of the objects is already protected from tampering by TLS
   and by its checksum, and hashing it is by far the most expensive part of an upload. Use `payloadSigning: 'always'`
-  if a bucket policy requires it.
+  if a bucket policy requires it: the streams are then sent in
+  [signed chunks](https://docs.aws.amazon.com/AmazonS3/latest/developerguide/sigv4-streaming.html), except to the
+  Multi-Region Access Points, where their content is still not signed.
 - **`Expect: 100-continue` is not sent**, as undici does not support it: the body of a rejected upload can be sent
   anyway.
 - **Requests with a stream as the body are not retried**, because the stream can't be read again. Use a `Buffer`, a

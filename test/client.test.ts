@@ -1,10 +1,11 @@
 import { after, before, beforeEach, describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { hash } from 'node:crypto'
+import { createHmac, hash, randomBytes } from 'node:crypto'
 import { createReadStream, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createServer } from 'node:http'
 import { PassThrough, Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -69,6 +70,35 @@ describe('retries', () => {
     assert.equal(res.$metadata.attempts, 2)
   })
 
+  // Without keep-alive, undici reports a cut response as a length mismatch or as a parser error
+  for (const [name, headers] of Object.entries({ 'content-length': { 'content-length': '100' }, chunked: { 'transfer-encoding': 'chunked' } })) {
+    test(`responses cut on a connection that closes (${name})`, async () => {
+      const xml = '<ListBucketResult><Name>bucket</Name></ListBucketResult>'
+      let n = 0
+      server.handler = (_, res) => {
+        if (n++ > 0) return res.end(xml)
+        res.writeHead(200, { ...headers, connection: 'close' })
+        res.write(xml.slice(0, 20), () => res.socket!.end())
+      }
+      const res = await retrying().listObjectsV2({ Bucket: 'bucket' })
+      assert.equal(res.Name, 'bucket')
+      assert.equal(res.$metadata.attempts, 2)
+    })
+  }
+
+  test('error responses cut on a connection that closes', async () => {
+    let n = 0
+    server.handler = (_, res) => {
+      if (n++ > 0) return res.end('ok')
+      const body = xmlError('SlowDown')
+      res.writeHead(503, { 'content-length': String(body.length), connection: 'close' })
+      res.write(body.slice(0, 20), () => res.socket!.end())
+    }
+    const res = await retrying().getObject(input)
+    assert.equal(await res.Body!.text(), 'ok')
+    assert.equal(res.$metadata.attempts, 2)
+  })
+
   test('streams cannot be sent twice', async () => {
     respond([500])
     await assert.rejects(retrying().putObject({ ...input, Body: Readable.from(['a']) }))
@@ -116,6 +146,17 @@ describe('retries', () => {
     assert.equal(hour(2), hour(1))
   })
 
+  test('corrects the clock after a stream upload too', async () => {
+    const date = new Date(Date.now() + 3600_000).toUTCString()
+    respond([403, xmlError('RequestTimeTooSkewed'), { date }], [200, '', { etag: '"a"' }])
+    const client = retrying()
+    // A stream can't be sent again, but the next requests must use the right clock
+    await assert.rejects(client.putObject({ ...input, Body: Readable.from(['a']) }), { name: 'RequestTimeTooSkewed' })
+    await client.putObject({ ...input, Body: Readable.from(['b']) })
+    assert.equal(server.requests.length, 2)
+    assert.equal(server.requests[1].headers['x-amz-date'].slice(0, 11), new Date(date).toISOString().replace(/[-:]/g, '').slice(0, 11))
+  })
+
   test('refreshes expired credentials once', async () => {
     const calls: any[] = []
     respond([400, xmlError('ExpiredToken')], [200, 'ok'])
@@ -130,6 +171,18 @@ describe('retries', () => {
     server.requests = []
     await assert.rejects(client.getObject(input), { name: 'ExpiredToken' })
     assert.equal(server.requests.length, 2)
+  })
+
+  test('refreshes expired credentials after a stream upload too', async () => {
+    const calls: any[] = []
+    respond([400, xmlError('ExpiredToken')], [200, '', { etag: '"a"' }])
+    const client = retrying({
+      credentials: async (options) => { calls.push(options); return { ...credentials, accessKeyId: `KEY${calls.length}` } }
+    })
+    await assert.rejects(client.putObject({ ...input, Body: Readable.from(['a']) }), { name: 'ExpiredToken' })
+    await client.putObject({ ...input, Body: Readable.from(['b']) })
+    assert.deepEqual(calls, [undefined, { forceRefresh: true }])
+    assert.match(server.last().headers.authorization, /KEY2/)
   })
 })
 
@@ -213,7 +266,7 @@ describe('request bodies', () => {
     }
   }
 
-  for (const size of [0, 1, 65535, 65536, 65537, 131072, 1_000_000]) {
+  for (const size of [0, 1, 65537, 262143, 262144, 262145, 524288, 1_000_000]) {
     const data = Buffer.alloc(size, 'abcdefg')
     const file = join(dir, String(size))
     writeFileSync(file, data)
@@ -239,6 +292,171 @@ describe('request bodies', () => {
       })
     }
   }
+
+  /** Decodes signed chunks verifying all the signatures, as a server does. */
+  function verify ({ headers, body }: { headers: Record<string, string>, body: Buffer }): { data: Buffer, trailer: string } {
+    const [, scope, seed] = /Credential=[^/]+\/([^,]+),.*Signature=(\w+)/.exec(headers.authorization)!
+    const key = scope.split('/').reduce<any>((k, part) => createHmac('sha256', k).update(part).digest(), 'AWS4' + credentials.secretAccessKey)
+    let previous = seed
+    const check = (algorithm: string, hashes: string, signature: string): void => {
+      previous = createHmac('sha256', key).update([algorithm, headers['x-amz-date'], scope, previous, hashes].join('\n')).digest('hex')
+      assert.equal(signature, previous)
+    }
+    const chunks: Buffer[] = []
+    for (let i = 0; ;) {
+      const eol = body.indexOf('\r\n', i)
+      const [size, signature] = body.toString('latin1', i, eol).split(';chunk-signature=')
+      const end = eol + 2 + parseInt(size, 16)
+      const data = body.subarray(eol + 2, end)
+      check('AWS4-HMAC-SHA256-PAYLOAD', hash('sha256', '') + '\n' + hash('sha256', data), signature)
+      if (data.length === 0) {
+        const [trailer, rest] = body.toString('latin1', end).split('x-amz-trailer-signature:')
+        if (rest !== undefined) {
+          check('AWS4-HMAC-SHA256-TRAILER', hash('sha256', trailer.replace('\r\n', '\n')), rest.slice(0, 64))
+          assert.equal(rest.slice(64), '\r\n\r\n')
+        } else assert.equal(trailer, '\r\n')
+        return { data: Buffer.concat(chunks), trailer }
+      }
+      chunks.push(data)
+      assert.equal(body.toString('latin1', end, end + 2), '\r\n')
+      i = end + 2
+    }
+  }
+
+  for (const size of [0, 1, 262143, 262144, 262145, 1_000_000]) {
+    const data = Buffer.alloc(size, 'abcdefg')
+    for (const known of [true, false]) {
+      for (const checksum of [true, false]) {
+        test(`signed chunks: ${size} bytes, ${known ? 'known' : 'unknown'} length, ${checksum ? 'with' : 'without'} checksum`, async () => {
+          respond([200])
+          const client = server.client({ payloadSigning: 'always', requestChecksumCalculation: checksum ? 'WHEN_SUPPORTED' : 'WHEN_REQUIRED' })
+          await client.putObject({ ...input, Body: known ? new Blob([data]) : Readable.from(size === 0 ? [] : [data]) })
+          const { headers, body } = server.last()
+          const { data: decoded, trailer } = verify(server.last())
+          assert.ok(decoded.equals(data))
+          assert.equal(trailer, checksum ? `x-amz-checksum-crc32:${crc(data)}\r\n` : '\r\n')
+          assert.equal(headers['x-amz-trailer'], checksum ? 'x-amz-checksum-crc32' : undefined)
+          assert.equal(headers['content-encoding'], 'aws-chunked')
+          assert.equal(headers['x-amz-content-sha256'], 'STREAMING-AWS4-HMAC-SHA256-PAYLOAD' + (checksum ? '-TRAILER' : ''))
+          assert.equal(headers['x-amz-decoded-content-length'], known ? String(size) : undefined)
+          assert.equal(headers['content-length'], known ? String(body.length) : undefined)
+        })
+      }
+    }
+  }
+
+  test('signed chunks are signed again when retrying', async () => {
+    respond([500], [200])
+    server.requests = []
+    await server.client({ payloadSigning: 'always', maxAttempts: 2 }).putObject({ ...input, Body: new Blob(['abc']) })
+    assert.equal(server.requests.length, 2)
+    for (const request of server.requests) assert.equal(verify(request).data.toString(), 'abc')
+  })
+
+  test('anonymous requests cannot be signed', async () => {
+    respond([200])
+    await server.client({ payloadSigning: 'always', credentials: false }).putObject({ ...input, Body: new Blob(['abc']) })
+    assert.equal(server.last().headers['x-amz-content-sha256'], 'STREAMING-UNSIGNED-PAYLOAD-TRAILER')
+    assert.equal(decode(server.last().body).data.toString(), 'abc')
+  })
+
+  // The buffer of the chunks is reused only with the default dispatcher
+  for (const payloadSigning of ['auto', 'always'] as const) {
+    test(`the content is not overwritten before it is sent, payloadSigning ${payloadSigning}`, async () => {
+      const received: Array<{ headers: any, body: Buffer }> = []
+      const slow = createServer(async (req, res) => {
+        const chunks: Buffer[] = []
+        let read = 0
+        for await (const chunk of req) {
+          chunks.push(chunk)
+          // Slow enough to fill all the buffers between the client and the server
+          if ((read += chunk.length) > 1024 * 1024) { read = 0; await sleep(5) }
+        }
+        received.push({ headers: req.headers, body: Buffer.concat(chunks) })
+        res.end()
+      })
+      slow.listen(0, '127.0.0.1')
+      await once(slow, 'listening')
+      const client = new S3Client({ endpoint: `http://127.0.0.1:${(slow.address() as any).port}`, region: 'us-east-1', credentials, forcePathStyle: true, payloadSigning })
+      try {
+        const data = randomBytes(20_000_000)
+        const split = function * (size: number): Generator<Buffer> { for (let i = 0; i < data.length; i += size) yield data.subarray(i, i + size) }
+        for (const Body of [Readable.from(split(65536)), Readable.from(split(1000), { objectMode: false }), Readable.from(split(700_000)), new Blob([data])]) {
+          await client.putObject({ ...input, Body, ContentLength: data.length })
+          const request = received.pop()!
+          const { data: decoded } = payloadSigning === 'always' ? verify(request) : decode(request.body)
+          assert.ok(decoded.equals(data))
+        }
+      } finally {
+        await client.destroy()
+        slow.close()
+      }
+    })
+  }
+
+  test('streams in any state', async () => {
+    respond([200])
+    const send = async (Body: Readable): Promise<string> => {
+      await server.client().putObject({ ...input, Body })
+      return decode(server.last().body).data.toString()
+    }
+    const paused = Readable.from(['a', 'b'])
+    paused.pause()
+    assert.equal(await send(paused), 'ab')
+    const encoded = Readable.from([Buffer.from('é')], { objectMode: false })
+    encoded.setEncoding('utf8')
+    assert.equal(await send(encoded), 'é')
+    const listened = Readable.from(['a', 'b'])
+    listened.on('readable', () => {})
+    assert.equal(await send(listened), 'ab')
+    const destroyed = Readable.from(['a'])
+    destroyed.destroy()
+    await assert.rejects(send(destroyed), { code: 'ERR_STREAM_PREMATURE_CLOSE' })
+    const errored = new PassThrough()
+    errored.on('error', () => {})
+    errored.destroy(new Error('kaboom'))
+    await assert.rejects(send(errored), /kaboom/)
+  })
+
+  test('content which does not match its length', async () => {
+    respond([200])
+    for (const length of [1, 299_999, 300_001, 600_000]) {
+      const Body = Readable.from([Buffer.alloc(100_000), Buffer.alloc(200_000)])
+      await assert.rejects(server.client().putObject({ ...input, Body, ContentLength: length }), { code: 'UND_ERR_REQ_CONTENT_LENGTH_MISMATCH' })
+    }
+  })
+
+  test('files are read in large chunks, in any state', async () => {
+    respond([200])
+    const data = randomBytes(1_000_000)
+    const path = join(dir, 'large')
+    writeFileSync(path, data)
+    const send = async (Body: any, expected: Buffer, options?: S3ClientOptions): Promise<void> => {
+      await server.client(options).putObject({ ...input, Body })
+      const { body } = server.last()
+      assert.ok((options === undefined ? decode(body).data : body).equals(expected))
+    }
+    const sizes: number[] = []
+    const observed = createReadStream(path)
+    observed.on('data', (chunk) => sizes.push(chunk.length)).pause()
+    await send(observed, data)
+    assert.ok(Math.max(...sizes) > 65536)
+    await send(createReadStream(path), data, { requestChecksumCalculation: 'WHEN_REQUIRED' })
+    await send(createReadStream(path, { start: 1000, end: 900_000 }), data.subarray(1000, 900_001))
+    await send(createReadStream(path, { highWaterMark: 1024 }), data)
+    // Something was already read
+    for (const file of [path, join(dir, '65537')]) {
+      const started = createReadStream(file)
+      started.read(0)
+      await sleep(20)
+      assert.ok(started.readableLength > 0)
+      await send(started, file === path ? data : Buffer.alloc(65537, 'abcdefg'))
+    }
+    // Small files do not need larger buffers
+    const small = createReadStream(join(dir, '1'))
+    await send(small, Buffer.from('a'))
+    assert.equal(small.readableHighWaterMark, 65536)
+  })
 
   test('part of a file', async () => {
     respond([200])

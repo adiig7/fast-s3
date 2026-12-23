@@ -25,7 +25,10 @@ import {
 import type { AnyOperation, Operation } from './operation.ts'
 import { classifyError, CLIENT_ERROR, CLOCK_SKEW_CODES, parseRetryAfter, RateLimiter, RetryPolicy, THROTTLING, TRANSIENT } from './retry.ts'
 import { encodePath } from './serde.ts'
-import { EMPTY_SHA256, Signer, SignerV4a, STREAMING_PAYLOAD, UNSIGNED_PAYLOAD } from './signer.ts'
+import {
+  ChunkSigner, EMPTY_SHA256, Signer, SignerV4a, STREAMING_PAYLOAD, STREAMING_SIGNED_PAYLOAD,
+  STREAMING_SIGNED_PAYLOAD_TRAILER, UNSIGNED_PAYLOAD
+} from './signer.ts'
 import type { Credentials, RequestOptions, ResponseBody, ResponseMetadata, S3ClientOptions } from './types.ts'
 import { XmlReader } from './xml.ts'
 
@@ -78,7 +81,11 @@ export class BaseClient {
   clockOffset: number
   /** @internal Set when running in AWS Lambda, to propagate the X-Ray traces. */
   readonly tracing: boolean
-  #ownDispatcher: boolean
+  /**
+   * @internal Our dispatcher asks for the next chunk of a body only after the previous one has been
+   * written, if it is larger than the buffer of the socket. The others could keep a reference to it.
+   */
+  readonly ownDispatcher: boolean
   #endpoints = new Map<string, Endpoint>()
   #regions = new Map<string, string>()
   #sessions = new Map<string, CredentialsCache>()
@@ -96,7 +103,7 @@ export class BaseClient {
     this.userAgent = `fast-s3/${VERSION} node/${process.versions.node}` +
       (this.config.userAgentAppId ? ` app/${this.config.userAgentAppId}` : '') +
       (options.customUserAgent ? ` ${options.customUserAgent}` : '')
-    this.#ownDispatcher = options.dispatcher === undefined
+    this.ownDispatcher = options.dispatcher === undefined
     this.dispatcher = options.dispatcher ?? new Agent({
       connections: options.connections ?? 128,
       pipelining: 1,
@@ -123,12 +130,12 @@ export class BaseClient {
 
   /** Waits for the pending requests and closes all the connections. */
   async close (): Promise<void> {
-    if (this.#ownDispatcher) await this.dispatcher.close()
+    if (this.ownDispatcher) await this.dispatcher.close()
   }
 
   /** Closes all the connections immediately. */
   async destroy (): Promise<void> {
-    if (this.#ownDispatcher) await this.dispatcher.destroy()
+    if (this.ownDispatcher) await this.dispatcher.destroy()
   }
 
   async [Symbol.asyncDispose] (): Promise<void> {
@@ -399,6 +406,7 @@ class Call {
     }
 
     const chunked = op.checksum !== CHECKSUM_NONE && this.#addChecksum(h)
+    const signChunks = body !== null && body.data === null && this.#mustSignChunks()
     let payload: Buffer | AsyncIterable<Buffer> | null = null
     if (body === null) {
       this.#payloadHash = op.path === PATH_WRITE_GET_OBJECT_RESPONSE ? UNSIGNED_PAYLOAD : EMPTY_SHA256
@@ -406,19 +414,20 @@ class Call {
       payload = body.data
       if (this.#payloadHash === '') this.#payloadHash = this.#hashPayload(body.data)
       if (input.ContentLength != null) h.push('content-length', '' + input.ContentLength)
-    } else if (chunked) {
-      const algorithm = this.#algorithm!
-      payload = awsChunked(body.stream!, algorithm)
-      const length = awsChunkedLength(body.length, algorithm)
+    } else if (chunked || signChunks) {
+      const algorithm = chunked ? this.#algorithm! : undefined
+      // The signature of the chunks depends on the one of the request
+      if (!signChunks) payload = awsChunked(body.stream!, algorithm, { length: body.length, reuse: client.ownDispatcher })
+      const length = awsChunkedLength(body.length, algorithm, signChunks)
       if (length !== undefined) h.push('content-length', '' + length)
       if (body.length !== undefined) h.push('x-amz-decoded-content-length', '' + body.length)
-      h.push('x-amz-trailer', algorithm.header)
+      if (algorithm !== undefined) h.push('x-amz-trailer', algorithm.header)
       const i = h.indexOf('content-encoding')
       if (i === -1) h.push('content-encoding', 'aws-chunked')
       else h[i + 1] += ',aws-chunked'
-      this.#payloadHash = STREAMING_PAYLOAD
+      this.#payloadHash = !signChunks ? STREAMING_PAYLOAD : chunked ? STREAMING_SIGNED_PAYLOAD_TRAILER : STREAMING_SIGNED_PAYLOAD
     } else {
-      payload = toBuffers(body.stream!)
+      payload = toBuffers(body.stream!, body.length)
       if (body.length !== undefined) h.push('content-length', '' + body.length)
       this.#payloadHash = UNSIGNED_PAYLOAD
     }
@@ -435,15 +444,23 @@ class Call {
         h.push('x-amz-s3session-token', credentials.sessionToken!)
         credentials = { accessKeyId: credentials.accessKeyId, secretAccessKey: credentials.secretAccessKey }
       }
-      endpoint.signer.sign({
+      const time = Date.now() + client.clockOffset
+      const signature = endpoint.signer.sign({
         method,
         path: this.#path,
         query: this.#query,
         headers: h,
         payloadHash: this.#payloadHash,
         credentials,
-        time: Date.now() + client.clockOffset
+        time
       })
+      if (signChunks) {
+        payload = awsChunked(body.stream!, chunked ? this.#algorithm : undefined, {
+          length: body.length,
+          signer: new ChunkSigner(endpoint.signer, credentials, time, signature),
+          reuse: client.ownDispatcher
+        })
+      }
     } else if (chunked) {
       h.push('x-amz-content-sha256', this.#payloadHash)
     }
@@ -480,6 +497,12 @@ class Call {
     if (this.#checksum === '') this.#checksum = algorithm.oneShot(body === null ? Buffer.alloc(0) : body.data!)
     if (algorithm.header !== 'content-md5' || this.#input.ContentMD5 == null) h.push(algorithm.header, this.#checksum)
     return false
+  }
+
+  /** Whether the content of a stream must be signed, which is possible only in chunks. */
+  #mustSignChunks (): boolean {
+    return this.#client.payloadSigning === 'always' && this.#credentials !== null &&
+      this.#op.path !== PATH_WRITE_GET_OBJECT_RESPONSE && !(this.#endpoint.signer instanceof SignerV4a)
   }
 
   #hashPayload (data: Buffer): string {
@@ -645,6 +668,8 @@ class Call {
       }
       if (kind === CLIENT_ERROR && this.#recover(error, headers)) kind = TRANSIENT
     }
+    // A body that can't be sent again is not retried, but the next requests can use the corrected clock and credentials
+    if (headers !== undefined && !replayable && kind === CLIENT_ERROR) this.#recover(error, headers)
 
     const delay = replayable ? client.retry.next(kind, this.#attempts, parseRetryAfter(headers)) : -1
     if (delay === -1) {

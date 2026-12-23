@@ -14,6 +14,7 @@ const TRANSIENT_CODES = new Set(['TimeoutError', 'RequestTimeout', 'RequestTimeo
 
 const NETWORK_CODES = new Set([
   'ECONNRESET', 'ECONNREFUSED', 'EPIPE', 'ETIMEDOUT', 'EHOSTUNREACH', 'ENETUNREACH', 'ENOTFOUND', 'EAI_AGAIN',
+  'UND_ERR_RES_CONTENT_LENGTH_MISMATCH',
   'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT'
 ])
 
@@ -28,6 +29,8 @@ export function classifyError (error: any, depth = 0): number {
   if (status === 429 || THROTTLING_CODES.has(error.name)) return THROTTLING
   if (status === 500 || status === 502 || status === 503 || status === 504) return TRANSIENT
   if (TRANSIENT_CODES.has(error.name) || NETWORK_CODES.has(error.code)) return TRANSIENT
+  // undici leaves the code of its parser errors undefined, as when a chunked response is cut
+  if (error.name === 'HTTPParserError') return TRANSIENT
   if (Array.isArray(error.errors) && error.errors.length > 0 && depth < 10) return classifyError(error.errors[0], depth + 1)
   return error.cause != null && depth < 10 ? classifyError(error.cause, depth + 1) : CLIENT_ERROR
 }
