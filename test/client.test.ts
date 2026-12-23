@@ -117,6 +117,17 @@ describe('retries', () => {
     assert.equal(hour(2), hour(1))
   })
 
+  test('corrects the clock after a stream upload too', async () => {
+    const date = new Date(Date.now() + 3600_000).toUTCString()
+    respond([403, xmlError('RequestTimeTooSkewed'), { date }], [200, '', { etag: '"a"' }])
+    const client = retrying()
+    // A stream can't be sent again, but the next requests must use the right clock
+    await assert.rejects(client.putObject({ ...input, Body: Readable.from(['a']) }), { name: 'RequestTimeTooSkewed' })
+    await client.putObject({ ...input, Body: Readable.from(['b']) })
+    assert.equal(server.requests.length, 2)
+    assert.equal(server.requests[1].headers['x-amz-date'].slice(0, 11), new Date(date).toISOString().replace(/[-:]/g, '').slice(0, 11))
+  })
+
   test('refreshes expired credentials once', async () => {
     const calls: any[] = []
     respond([400, xmlError('ExpiredToken')], [200, 'ok'])
@@ -131,6 +142,18 @@ describe('retries', () => {
     server.requests = []
     await assert.rejects(client.getObject(input), { name: 'ExpiredToken' })
     assert.equal(server.requests.length, 2)
+  })
+
+  test('refreshes expired credentials after a stream upload too', async () => {
+    const calls: any[] = []
+    respond([400, xmlError('ExpiredToken')], [200, '', { etag: '"a"' }])
+    const client = retrying({
+      credentials: async (options) => { calls.push(options); return { ...credentials, accessKeyId: `KEY${calls.length}` } }
+    })
+    await assert.rejects(client.putObject({ ...input, Body: Readable.from(['a']) }), { name: 'ExpiredToken' })
+    await client.putObject({ ...input, Body: Readable.from(['b']) })
+    assert.deepEqual(calls, [undefined, { forceRefresh: true }])
+    assert.match(server.last().headers.authorization, /KEY2/)
   })
 })
 
