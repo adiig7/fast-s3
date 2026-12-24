@@ -35,7 +35,7 @@ function wCompletedPart (v: T.CompletedPart): string {
   if (v.ChecksumXXHASH64 != null) x += '<ChecksumXXHASH64>' + esc(v.ChecksumXXHASH64) + '</ChecksumXXHASH64>'
   if (v.ChecksumXXHASH3 != null) x += '<ChecksumXXHASH3>' + esc(v.ChecksumXXHASH3) + '</ChecksumXXHASH3>'
   if (v.ChecksumXXHASH128 != null) x += '<ChecksumXXHASH128>' + esc(v.ChecksumXXHASH128) + '</ChecksumXXHASH128>'
-  if (v.PartNumber != null) x += '<PartNumber>' + v.PartNumber + '</PartNumber>'
+  if (v.PartNumber != null) x += '<PartNumber>' + esc('' + v.PartNumber) + '</PartNumber>'
   return x
 }
 
@@ -91,7 +91,7 @@ function wJournalTableConfiguration (v: T.JournalTableConfiguration): string {
 function wRecordExpiration (v: T.RecordExpiration): string {
   let x = ''
   if (v.Expiration != null) x += '<Expiration>' + esc(v.Expiration) + '</Expiration>'
-  if (v.Days != null) x += '<Days>' + v.Days + '</Days>'
+  if (v.Days != null) x += '<Days>' + esc('' + v.Days) + '</Days>'
   return x
 }
 
@@ -135,7 +135,7 @@ function wDelete (v: T.Delete): string {
   if (v.Objects != null) {
     for (const e of v.Objects) x += '<Object>' + wObjectIdentifier(e) + '</Object>'
   }
-  if (v.Quiet != null) x += '<Quiet>' + v.Quiet + '</Quiet>'
+  if (v.Quiet != null) x += '<Quiet>' + esc('' + v.Quiet) + '</Quiet>'
   return x
 }
 
@@ -145,7 +145,7 @@ function wObjectIdentifier (v: T.ObjectIdentifier): string {
   if (v.VersionId != null) x += '<VersionId>' + esc(v.VersionId) + '</VersionId>'
   if (v.ETag != null) x += '<ETag>' + esc(v.ETag) + '</ETag>'
   if (v.LastModifiedTime != null) x += '<LastModifiedTime>' + httpDate(v.LastModifiedTime) + '</LastModifiedTime>'
-  if (v.Size != null) x += '<Size>' + v.Size + '</Size>'
+  if (v.Size != null) x += '<Size>' + esc('' + v.Size) + '</Size>'
   return x
 }
 
@@ -271,7 +271,7 @@ function wCORSRule (v: T.CORSRule): string {
   if (v.ExposeHeaders != null) {
     for (const e of v.ExposeHeaders) x += '<ExposeHeader>' + esc(e) + '</ExposeHeader>'
   }
-  if (v.MaxAgeSeconds != null) x += '<MaxAgeSeconds>' + v.MaxAgeSeconds + '</MaxAgeSeconds>'
+  if (v.MaxAgeSeconds != null) x += '<MaxAgeSeconds>' + esc('' + v.MaxAgeSeconds) + '</MaxAgeSeconds>'
   return x
 }
 
@@ -292,7 +292,7 @@ function wServerSideEncryptionConfiguration (v: T.ServerSideEncryptionConfigurat
 function wServerSideEncryptionRule (v: T.ServerSideEncryptionRule): string {
   let x = ''
   if (v.ApplyServerSideEncryptionByDefault != null) x += '<ApplyServerSideEncryptionByDefault>' + wServerSideEncryptionByDefault(v.ApplyServerSideEncryptionByDefault) + '</ApplyServerSideEncryptionByDefault>'
-  if (v.BucketKeyEnabled != null) x += '<BucketKeyEnabled>' + v.BucketKeyEnabled + '</BucketKeyEnabled>'
+  if (v.BucketKeyEnabled != null) x += '<BucketKeyEnabled>' + esc('' + v.BucketKeyEnabled) + '</BucketKeyEnabled>'
   if (v.BlockedEncryptionTypes != null) x += '<BlockedEncryptionTypes>' + wBlockedEncryptionTypes(v.BlockedEncryptionTypes) + '</BlockedEncryptionTypes>'
   return x
 }
@@ -342,7 +342,7 @@ function wIntelligentTieringAndOperator (v: T.IntelligentTieringAndOperator): st
 
 function wTiering (v: T.Tiering): string {
   let x = ''
-  if (v.Days != null) x += '<Days>' + v.Days + '</Days>'
+  if (v.Days != null) x += '<Days>' + esc('' + v.Days) + '</Days>'
   if (v.AccessTier != null) x += '<AccessTier>' + esc(v.AccessTier) + '</AccessTier>'
   return x
 }
@@ -350,7 +350,7 @@ function wTiering (v: T.Tiering): string {
 function wInventoryConfiguration (v: T.InventoryConfiguration): string {
   let x = ''
   if (v.Destination != null) x += '<Destination>' + wInventoryDestination(v.Destination) + '</Destination>'
-  if (v.IsEnabled != null) x += '<IsEnabled>' + v.IsEnabled + '</IsEnabled>'
+  if (v.IsEnabled != null) x += '<IsEnabled>' + esc('' + v.IsEnabled) + '</IsEnabled>'
   if (v.Filter != null) x += '<Filter>' + wInventoryFilter(v.Filter) + '</Filter>'
   if (v.Id != null) x += '<Id>' + esc(v.Id) + '</Id>'
   if (v.IncludedObjectVersions != null) x += '<IncludedObjectVersions>' + esc(v.IncludedObjectVersions) + '</IncludedObjectVersions>'
@@ -438,8 +438,8 @@ function wLifecycleRule (v: T.LifecycleRule): string {
 function wLifecycleExpiration (v: T.LifecycleExpiration): string {
   let x = ''
   if (v.Date != null) x += '<Date>' + isoDate(v.Date) + '</Date>'
-  if (v.Days != null) x += '<Days>' + v.Days + '</Days>'
-  if (v.ExpiredObjectDeleteMarker != null) x += '<ExpiredObjectDeleteMarker>' + v.ExpiredObjectDeleteMarker + '</ExpiredObjectDeleteMarker>'
+  if (v.Days != null) x += '<Days>' + esc('' + v.Days) + '</Days>'
+  if (v.ExpiredObjectDeleteMarker != null) x += '<ExpiredObjectDeleteMarker>' + esc('' + v.ExpiredObjectDeleteMarker) + '</ExpiredObjectDeleteMarker>'
   return x
 }
 
@@ -447,8 +447,8 @@ function wLifecycleRuleFilter (v: T.LifecycleRuleFilter): string {
   let x = ''
   if (v.Prefix != null) x += '<Prefix>' + esc(v.Prefix) + '</Prefix>'
   if (v.Tag != null) x += '<Tag>' + wTag(v.Tag) + '</Tag>'
-  if (v.ObjectSizeGreaterThan != null) x += '<ObjectSizeGreaterThan>' + v.ObjectSizeGreaterThan + '</ObjectSizeGreaterThan>'
-  if (v.ObjectSizeLessThan != null) x += '<ObjectSizeLessThan>' + v.ObjectSizeLessThan + '</ObjectSizeLessThan>'
+  if (v.ObjectSizeGreaterThan != null) x += '<ObjectSizeGreaterThan>' + esc('' + v.ObjectSizeGreaterThan) + '</ObjectSizeGreaterThan>'
+  if (v.ObjectSizeLessThan != null) x += '<ObjectSizeLessThan>' + esc('' + v.ObjectSizeLessThan) + '</ObjectSizeLessThan>'
   if (v.And != null) x += '<And>' + wLifecycleRuleAndOperator(v.And) + '</And>'
   return x
 }
@@ -459,37 +459,37 @@ function wLifecycleRuleAndOperator (v: T.LifecycleRuleAndOperator): string {
   if (v.Tags != null) {
     for (const e of v.Tags) x += '<Tag>' + wTag(e) + '</Tag>'
   }
-  if (v.ObjectSizeGreaterThan != null) x += '<ObjectSizeGreaterThan>' + v.ObjectSizeGreaterThan + '</ObjectSizeGreaterThan>'
-  if (v.ObjectSizeLessThan != null) x += '<ObjectSizeLessThan>' + v.ObjectSizeLessThan + '</ObjectSizeLessThan>'
+  if (v.ObjectSizeGreaterThan != null) x += '<ObjectSizeGreaterThan>' + esc('' + v.ObjectSizeGreaterThan) + '</ObjectSizeGreaterThan>'
+  if (v.ObjectSizeLessThan != null) x += '<ObjectSizeLessThan>' + esc('' + v.ObjectSizeLessThan) + '</ObjectSizeLessThan>'
   return x
 }
 
 function wTransition (v: T.Transition): string {
   let x = ''
   if (v.Date != null) x += '<Date>' + isoDate(v.Date) + '</Date>'
-  if (v.Days != null) x += '<Days>' + v.Days + '</Days>'
+  if (v.Days != null) x += '<Days>' + esc('' + v.Days) + '</Days>'
   if (v.StorageClass != null) x += '<StorageClass>' + esc(v.StorageClass) + '</StorageClass>'
   return x
 }
 
 function wNoncurrentVersionTransition (v: T.NoncurrentVersionTransition): string {
   let x = ''
-  if (v.NoncurrentDays != null) x += '<NoncurrentDays>' + v.NoncurrentDays + '</NoncurrentDays>'
+  if (v.NoncurrentDays != null) x += '<NoncurrentDays>' + esc('' + v.NoncurrentDays) + '</NoncurrentDays>'
   if (v.StorageClass != null) x += '<StorageClass>' + esc(v.StorageClass) + '</StorageClass>'
-  if (v.NewerNoncurrentVersions != null) x += '<NewerNoncurrentVersions>' + v.NewerNoncurrentVersions + '</NewerNoncurrentVersions>'
+  if (v.NewerNoncurrentVersions != null) x += '<NewerNoncurrentVersions>' + esc('' + v.NewerNoncurrentVersions) + '</NewerNoncurrentVersions>'
   return x
 }
 
 function wNoncurrentVersionExpiration (v: T.NoncurrentVersionExpiration): string {
   let x = ''
-  if (v.NoncurrentDays != null) x += '<NoncurrentDays>' + v.NoncurrentDays + '</NoncurrentDays>'
-  if (v.NewerNoncurrentVersions != null) x += '<NewerNoncurrentVersions>' + v.NewerNoncurrentVersions + '</NewerNoncurrentVersions>'
+  if (v.NoncurrentDays != null) x += '<NoncurrentDays>' + esc('' + v.NoncurrentDays) + '</NoncurrentDays>'
+  if (v.NewerNoncurrentVersions != null) x += '<NewerNoncurrentVersions>' + esc('' + v.NewerNoncurrentVersions) + '</NewerNoncurrentVersions>'
   return x
 }
 
 function wAbortIncompleteMultipartUpload (v: T.AbortIncompleteMultipartUpload): string {
   let x = ''
-  if (v.DaysAfterInitiation != null) x += '<DaysAfterInitiation>' + v.DaysAfterInitiation + '</DaysAfterInitiation>'
+  if (v.DaysAfterInitiation != null) x += '<DaysAfterInitiation>' + esc('' + v.DaysAfterInitiation) + '</DaysAfterInitiation>'
   return x
 }
 
@@ -663,7 +663,7 @@ function wReplicationConfiguration (v: T.ReplicationConfiguration): string {
 function wReplicationRule (v: T.ReplicationRule): string {
   let x = ''
   if (v.ID != null) x += '<ID>' + esc(v.ID) + '</ID>'
-  if (v.Priority != null) x += '<Priority>' + v.Priority + '</Priority>'
+  if (v.Priority != null) x += '<Priority>' + esc('' + v.Priority) + '</Priority>'
   if (v.Prefix != null) x += '<Prefix>' + esc(v.Prefix) + '</Prefix>'
   if (v.Filter != null) x += '<Filter>' + wReplicationRuleFilter(v.Filter) + '</Filter>'
   if (v.Status != null) x += '<Status>' + esc(v.Status) + '</Status>'
@@ -777,7 +777,7 @@ function wReplicationTime (v: T.ReplicationTime): string {
 
 function wReplicationTimeValue (v: T.ReplicationTimeValue): string {
   let x = ''
-  if (v.Minutes != null) x += '<Minutes>' + v.Minutes + '</Minutes>'
+  if (v.Minutes != null) x += '<Minutes>' + esc('' + v.Minutes) + '</Minutes>'
   return x
 }
 
@@ -895,16 +895,16 @@ function wObjectLockRule (v: T.ObjectLockRule): string {
 function wDefaultRetention (v: T.DefaultRetention): string {
   let x = ''
   if (v.Mode != null) x += '<Mode>' + esc(v.Mode) + '</Mode>'
-  if (v.Days != null) x += '<Days>' + v.Days + '</Days>'
-  if (v.Years != null) x += '<Years>' + v.Years + '</Years>'
+  if (v.Days != null) x += '<Days>' + esc('' + v.Days) + '</Days>'
+  if (v.Years != null) x += '<Years>' + esc('' + v.Years) + '</Years>'
   if (v.DefaultEventHold != null) x += '<DefaultEventHold>' + wEventHoldDuration(v.DefaultEventHold) + '</DefaultEventHold>'
   return x
 }
 
 function wEventHoldDuration (v: T.EventHoldDuration): string {
   let x = ''
-  if (v.Days != null) x += '<Days>' + v.Days + '</Days>'
-  if (v.Years != null) x += '<Years>' + v.Years + '</Years>'
+  if (v.Days != null) x += '<Days>' + esc('' + v.Days) + '</Days>'
+  if (v.Years != null) x += '<Years>' + esc('' + v.Years) + '</Years>'
   return x
 }
 
@@ -919,16 +919,16 @@ function wObjectLockRetention (v: T.ObjectLockRetention): string {
 
 function wPublicAccessBlockConfiguration (v: T.PublicAccessBlockConfiguration): string {
   let x = ''
-  if (v.BlockPublicAcls != null) x += '<BlockPublicAcls>' + v.BlockPublicAcls + '</BlockPublicAcls>'
-  if (v.IgnorePublicAcls != null) x += '<IgnorePublicAcls>' + v.IgnorePublicAcls + '</IgnorePublicAcls>'
-  if (v.BlockPublicPolicy != null) x += '<BlockPublicPolicy>' + v.BlockPublicPolicy + '</BlockPublicPolicy>'
-  if (v.RestrictPublicBuckets != null) x += '<RestrictPublicBuckets>' + v.RestrictPublicBuckets + '</RestrictPublicBuckets>'
+  if (v.BlockPublicAcls != null) x += '<BlockPublicAcls>' + esc('' + v.BlockPublicAcls) + '</BlockPublicAcls>'
+  if (v.IgnorePublicAcls != null) x += '<IgnorePublicAcls>' + esc('' + v.IgnorePublicAcls) + '</IgnorePublicAcls>'
+  if (v.BlockPublicPolicy != null) x += '<BlockPublicPolicy>' + esc('' + v.BlockPublicPolicy) + '</BlockPublicPolicy>'
+  if (v.RestrictPublicBuckets != null) x += '<RestrictPublicBuckets>' + esc('' + v.RestrictPublicBuckets) + '</RestrictPublicBuckets>'
   return x
 }
 
 function wRestoreRequest (v: T.RestoreRequest): string {
   let x = ''
-  if (v.Days != null) x += '<Days>' + v.Days + '</Days>'
+  if (v.Days != null) x += '<Days>' + esc('' + v.Days) + '</Days>'
   if (v.GlacierJobParameters != null) x += '<GlacierJobParameters>' + wGlacierJobParameters(v.GlacierJobParameters) + '</GlacierJobParameters>'
   if (v.Type != null) x += '<Type>' + esc(v.Type) + '</Type>'
   if (v.Tier != null) x += '<Tier>' + esc(v.Tier) + '</Tier>'
@@ -970,7 +970,7 @@ function wCSVInput (v: T.CSVInput): string {
   if (v.RecordDelimiter != null) x += '<RecordDelimiter>' + esc(v.RecordDelimiter) + '</RecordDelimiter>'
   if (v.FieldDelimiter != null) x += '<FieldDelimiter>' + esc(v.FieldDelimiter) + '</FieldDelimiter>'
   if (v.QuoteCharacter != null) x += '<QuoteCharacter>' + esc(v.QuoteCharacter) + '</QuoteCharacter>'
-  if (v.AllowQuotedRecordDelimiter != null) x += '<AllowQuotedRecordDelimiter>' + v.AllowQuotedRecordDelimiter + '</AllowQuotedRecordDelimiter>'
+  if (v.AllowQuotedRecordDelimiter != null) x += '<AllowQuotedRecordDelimiter>' + esc('' + v.AllowQuotedRecordDelimiter) + '</AllowQuotedRecordDelimiter>'
   return x
 }
 
@@ -1063,14 +1063,14 @@ function wSelectObjectContentBody (v: T.SelectObjectContentRequest): string {
 
 function wRequestProgress (v: T.RequestProgress): string {
   let x = ''
-  if (v.Enabled != null) x += '<Enabled>' + v.Enabled + '</Enabled>'
+  if (v.Enabled != null) x += '<Enabled>' + esc('' + v.Enabled) + '</Enabled>'
   return x
 }
 
 function wScanRange (v: T.ScanRange): string {
   let x = ''
-  if (v.Start != null) x += '<Start>' + v.Start + '</Start>'
-  if (v.End != null) x += '<End>' + v.End + '</End>'
+  if (v.Start != null) x += '<Start>' + esc('' + v.Start) + '</Start>'
+  if (v.End != null) x += '<End>' + esc('' + v.End) + '</End>'
   return x
 }
 
@@ -1104,7 +1104,7 @@ function wObjectEncryption (v: T.ObjectEncryption): string {
 function wSSEKMSEncryption (v: T.SSEKMSEncryption): string {
   let x = ''
   if (v.KMSKeyArn != null) x += '<KMSKeyArn>' + esc(v.KMSKeyArn) + '</KMSKeyArn>'
-  if (v.BucketKeyEnabled != null) x += '<BucketKeyEnabled>' + v.BucketKeyEnabled + '</BucketKeyEnabled>'
+  if (v.BucketKeyEnabled != null) x += '<BucketKeyEnabled>' + esc('' + v.BucketKeyEnabled) + '</BucketKeyEnabled>'
   return x
 }
 
@@ -4622,7 +4622,7 @@ function hGetBucketWebsite (i: T.GetBucketWebsiteRequest, h: string[]): void {
 
 function qGetObject (i: T.GetObjectRequest): string {
   let q = ''
-  if (i.PartNumber != null) q += '&partNumber=' + i.PartNumber
+  if (i.PartNumber != null) q += '&partNumber=' + encode('' + i.PartNumber)
   if (i.ResponseCacheControl != null) q += '&response-cache-control=' + encode('' + i.ResponseCacheControl)
   if (i.ResponseContentDisposition != null) q += '&response-content-disposition=' + encode('' + i.ResponseContentDisposition)
   if (i.ResponseContentEncoding != null) q += '&response-content-encoding=' + encode('' + i.ResponseContentEncoding)
@@ -4833,7 +4833,7 @@ function oGetObjectTorrent (h: Record<string, string>, o: any): void {
 function qGetPart (i: T.GetPartRequest): string {
   let q = ''
   q += '&part='
-  if (i.PartNumber != null) q += '&partNumber=' + i.PartNumber
+  if (i.PartNumber != null) q += '&partNumber=' + encode('' + i.PartNumber)
   if (i.UploadId != null) q += '&uploadId=' + encode('' + i.UploadId)
   return q
 }
@@ -4889,7 +4889,7 @@ function oHeadBucket (h: Record<string, string>, o: any): void {
 
 function qHeadObject (i: T.HeadObjectRequest): string {
   let q = ''
-  if (i.PartNumber != null) q += '&partNumber=' + i.PartNumber
+  if (i.PartNumber != null) q += '&partNumber=' + encode('' + i.PartNumber)
   if (i.ResponseCacheControl != null) q += '&response-cache-control=' + encode('' + i.ResponseCacheControl)
   if (i.ResponseContentDisposition != null) q += '&response-content-disposition=' + encode('' + i.ResponseContentDisposition)
   if (i.ResponseContentEncoding != null) q += '&response-content-encoding=' + encode('' + i.ResponseContentEncoding)
@@ -5012,7 +5012,7 @@ function qListBuckets (i: T.ListBucketsRequest): string {
   let q = ''
   if (i.BucketRegion != null) q += '&bucket-region=' + encode('' + i.BucketRegion)
   if (i.ContinuationToken != null) q += '&continuation-token=' + encode('' + i.ContinuationToken)
-  if (i.MaxBuckets != null) q += '&max-buckets=' + i.MaxBuckets
+  if (i.MaxBuckets != null) q += '&max-buckets=' + encode('' + i.MaxBuckets)
   if (i.Prefix != null) q += '&prefix=' + encode('' + i.Prefix)
   return q
 }
@@ -5020,7 +5020,7 @@ function qListBuckets (i: T.ListBucketsRequest): string {
 function qListDirectoryBuckets (i: T.ListDirectoryBucketsRequest): string {
   let q = ''
   if (i.ContinuationToken != null) q += '&continuation-token=' + encode('' + i.ContinuationToken)
-  if (i.MaxDirectoryBuckets != null) q += '&max-directory-buckets=' + i.MaxDirectoryBuckets
+  if (i.MaxDirectoryBuckets != null) q += '&max-directory-buckets=' + encode('' + i.MaxDirectoryBuckets)
   return q
 }
 
@@ -5029,7 +5029,7 @@ function qListMultipartUploads (i: T.ListMultipartUploadsRequest): string {
   if (i.Delimiter != null) q += '&delimiter=' + encode('' + i.Delimiter)
   if (i.EncodingType != null) q += '&encoding-type=' + encode('' + i.EncodingType)
   if (i.KeyMarker != null) q += '&key-marker=' + encode('' + i.KeyMarker)
-  if (i.MaxUploads != null) q += '&max-uploads=' + i.MaxUploads
+  if (i.MaxUploads != null) q += '&max-uploads=' + encode('' + i.MaxUploads)
   if (i.Prefix != null) q += '&prefix=' + encode('' + i.Prefix)
   if (i.UploadIdMarker != null) q += '&upload-id-marker=' + encode('' + i.UploadIdMarker)
   q += '&uploads='
@@ -5051,7 +5051,7 @@ function qListObjectAnnotations (i: T.ListObjectAnnotationsRequest): string {
   q += '&annotation='
   if (i.AnnotationPrefix != null) q += '&annotation-prefix=' + encode('' + i.AnnotationPrefix)
   if (i.ContinuationToken != null) q += '&continuation-token=' + encode('' + i.ContinuationToken)
-  if (i.MaxAnnotationResults != null) q += '&max-annotation-results=' + i.MaxAnnotationResults
+  if (i.MaxAnnotationResults != null) q += '&max-annotation-results=' + encode('' + i.MaxAnnotationResults)
   if (i.VersionId != null) q += '&versionId=' + encode('' + i.VersionId)
   return q
 }
@@ -5072,7 +5072,7 @@ function qListObjectVersions (i: T.ListObjectVersionsRequest): string {
   if (i.Delimiter != null) q += '&delimiter=' + encode('' + i.Delimiter)
   if (i.EncodingType != null) q += '&encoding-type=' + encode('' + i.EncodingType)
   if (i.KeyMarker != null) q += '&key-marker=' + encode('' + i.KeyMarker)
-  if (i.MaxKeys != null) q += '&max-keys=' + i.MaxKeys
+  if (i.MaxKeys != null) q += '&max-keys=' + encode('' + i.MaxKeys)
   if (i.Prefix != null) q += '&prefix=' + encode('' + i.Prefix)
   if (i.VersionIdMarker != null) q += '&version-id-marker=' + encode('' + i.VersionIdMarker)
   q += '&versions='
@@ -5095,7 +5095,7 @@ function qListObjects (i: T.ListObjectsRequest): string {
   if (i.Delimiter != null) q += '&delimiter=' + encode('' + i.Delimiter)
   if (i.EncodingType != null) q += '&encoding-type=' + encode('' + i.EncodingType)
   if (i.Marker != null) q += '&marker=' + encode('' + i.Marker)
-  if (i.MaxKeys != null) q += '&max-keys=' + i.MaxKeys
+  if (i.MaxKeys != null) q += '&max-keys=' + encode('' + i.MaxKeys)
   if (i.Prefix != null) q += '&prefix=' + encode('' + i.Prefix)
   return q
 }
@@ -5116,9 +5116,9 @@ function qListObjectsV2 (i: T.ListObjectsV2Request): string {
   if (i.ContinuationToken != null) q += '&continuation-token=' + encode('' + i.ContinuationToken)
   if (i.Delimiter != null) q += '&delimiter=' + encode('' + i.Delimiter)
   if (i.EncodingType != null) q += '&encoding-type=' + encode('' + i.EncodingType)
-  if (i.FetchOwner != null) q += '&fetch-owner=' + i.FetchOwner
+  if (i.FetchOwner != null) q += '&fetch-owner=' + encode('' + i.FetchOwner)
   q += '&list-type=2'
-  if (i.MaxKeys != null) q += '&max-keys=' + i.MaxKeys
+  if (i.MaxKeys != null) q += '&max-keys=' + encode('' + i.MaxKeys)
   if (i.Prefix != null) q += '&prefix=' + encode('' + i.Prefix)
   if (i.StartAfter != null) q += '&start-after=' + encode('' + i.StartAfter)
   return q
@@ -5137,7 +5137,7 @@ function oListObjectsV2 (h: Record<string, string>, o: any): void {
 
 function qListParts (i: T.ListPartsRequest): string {
   let q = ''
-  if (i.MaxParts != null) q += '&max-parts=' + i.MaxParts
+  if (i.MaxParts != null) q += '&max-parts=' + encode('' + i.MaxParts)
   if (i.PartNumberMarker != null) q += '&part-number-marker=' + encode('' + i.PartNumberMarker)
   if (i.UploadId != null) q += '&uploadId=' + encode('' + i.UploadId)
   return q
@@ -5610,7 +5610,7 @@ function oUpdateObjectEncryption (h: Record<string, string>, o: any): void {
 
 function qUploadPart (i: T.UploadPartRequest): string {
   let q = ''
-  if (i.PartNumber != null) q += '&partNumber=' + i.PartNumber
+  if (i.PartNumber != null) q += '&partNumber=' + encode('' + i.PartNumber)
   if (i.UploadId != null) q += '&uploadId=' + encode('' + i.UploadId)
   return q
 }
@@ -5659,7 +5659,7 @@ function oUploadPart (h: Record<string, string>, o: any): void {
 
 function qUploadPartCopy (i: T.UploadPartCopyRequest): string {
   let q = ''
-  if (i.PartNumber != null) q += '&partNumber=' + i.PartNumber
+  if (i.PartNumber != null) q += '&partNumber=' + encode('' + i.PartNumber)
   if (i.UploadId != null) q += '&uploadId=' + encode('' + i.UploadId)
   return q
 }

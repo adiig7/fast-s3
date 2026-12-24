@@ -176,7 +176,8 @@ function scalarToXml (m: Member, v: string): string {
   const s = shapeOf(m)
   switch (s.type) {
     case 'string': case 'enum': return `esc(${v})`
-    case 'boolean': case 'integer': case 'long': return v
+    // The types are not checked at runtime, a number can be a string taken from a request
+    case 'boolean': case 'integer': case 'long': return `esc('' + ${v})`
     case 'timestamp': {
       const f = timestampFormat(m, 'date-time')
       return f === 'date-time' ? `isoDate(${v})` : `httpDate(${v})`
@@ -349,7 +350,7 @@ function generateOperations (): string {
         return `'' + ${ref}`
       }
       if (query) {
-        const value = t.type === 'string' || t.type === 'enum' ? `encode('' + ${ref})` : t.type === 'timestamp' ? `encode(${httpValue()})` : ref
+        const value = `encode(${httpValue()})`
         queryParts.push({ name: query, code: `  if (${ref} != null) q += '&${query}=' + ${value}\n` })
       } else if (prefix) {
         headerParts.push({ name: prefix, code: `  if (${ref} != null) pushMetadata(h, ${ref})\n` })
