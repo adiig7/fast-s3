@@ -24,6 +24,10 @@ export function escapeXml (value: string): string {
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }
 
 function unescapeXml (value: string): string {
+  // The ETags, which are in every entry of the lists, are usually between two escaped quotes
+  if (value.startsWith('&quot;') && value.endsWith('&quot;') && value.indexOf('&', 6) === value.length - 6) {
+    return '"' + value.slice(6, -6) + '"'
+  }
   return value.replace(/&(?:#x([0-9a-fA-F]+)|#(\d+)|(\w+));/g, (match, hex, dec, name) => {
     if (name !== undefined) return ENTITIES[name] ?? match
     const code = hex !== undefined ? parseInt(hex, 16) : parseInt(dec, 10)

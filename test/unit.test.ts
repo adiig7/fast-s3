@@ -91,6 +91,21 @@ describe('checksums', () => {
 describe('XML', () => {
   const read = (xml: string): XmlReader => { const r = new XmlReader(xml); r.next(); return r }
 
+  test('values between escaped quotes', () => {
+    for (const [escaped, expected] of [
+      ['&quot;9b2cf535f27731c974343645a3985328&quot;', '"9b2cf535f27731c974343645a3985328"'],
+      ['&quot;9b2cf535f27731c974343645a3985328-12&quot;', '"9b2cf535f27731c974343645a3985328-12"'],
+      ['&quot;&quot;', '""'],
+      ['&quot;', '"'],
+      ['&quot;a', '"a'],
+      ['a&quot;', 'a"'],
+      ['&quot;a&amp;b&quot;', '"a&b"'],
+      ['&quot;a&b&quot;', '"a&b"'],
+      ['&quot;a&quot;b&quot;', '"a"b"'],
+      ['&quot;&amp;quot;&quot;', '"&quot;"']
+    ]) assert.equal(read(`<a>${escaped}</a>`).text(), expected, escaped)
+  })
+
   test('entities, CDATA, comments and processing instructions', () => {
     const r = read('<?xml version="1.0"?><!-- <a> --><a>&lt;&amp;&gt;&quot;&apos;&#233;&#x1F600;<!-- x --><![CDATA[<b>&amp;]]></a>')
     assert.equal(r.text(), '<&>"\'é😀<b>&amp;')
