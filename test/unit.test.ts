@@ -64,6 +64,39 @@ describe('checksums', () => {
     }
   })
 
+  test('the WebAssembly CRCs match a bit by bit calculation, around the blocks of the two lanes', () => {
+    const crc64 = (data: Uint8Array): string => {
+      let crc = 0xffffffffffffffffn
+      for (const byte of data) {
+        crc ^= BigInt(byte)
+        for (let i = 0; i < 8; i++) crc = crc & 1n ? (crc >> 1n) ^ 0x9a6c9329ac4bc9b5n : crc >> 1n
+      }
+      return (crc ^ 0xffffffffffffffffn).toString(16).padStart(16, '0')
+    }
+    const crc32c = (data: Uint8Array): string => {
+      let crc = 0xffffffff
+      for (const byte of data) {
+        crc ^= byte
+        for (let i = 0; i < 8; i++) crc = crc & 1 ? (crc >>> 1) ^ 0x82f63b78 : crc >>> 1
+      }
+      return ((crc ^ 0xffffffff) >>> 0).toString(16).padStart(8, '0')
+    }
+    const data = Buffer.from(Array.from({ length: 70_000 }, (_, i) => (i * 7919 + (i >> 9)) >> 3 & 255))
+    const digest = (hasher: { update: (chunk: Uint8Array) => void, digest: () => string }, part: Buffer, size: number): string => {
+      for (let i = 0; i < part.length; i += size) hasher.update(part.subarray(i, i + size))
+      return Buffer.from(hasher.digest(), 'base64').toString('hex')
+    }
+    for (const length of [0, 1, 15, 16, 17, 2047, 2048, 2049, 4096 + 2048 + 31, 65536, 65537]) {
+      const part = data.subarray(3, 3 + length)
+      const expected64 = crc64(part)
+      const expected32 = crc32c(part)
+      for (const size of [1000, 4096, 65536]) {
+        assert.equal(digest(registry.get('CRC64NVME').create(), part, size), expected64, `CRC64NVME ${length} bytes in ${size}`)
+        assert.equal(digest(new WasmCrc32c(), part, size), expected32, `CRC32C ${length} bytes in ${size}`)
+      }
+    }
+  })
+
   test('incremental updates, also interleaved, match the one-shot calculation', () => {
     const data = Buffer.from(Array.from({ length: 300_001 }, (_, i) => (i * 7919) >> 3 & 255))
     for (const name of ['CRC32', 'CRC32C', 'CRC64NVME', 'SHA1', 'SHA256']) {
