@@ -707,6 +707,23 @@ describe('input validation', () => {
     assert.equal(server.requests.length, 0)
   })
 
+  test('numbers and booleans given as strings', async () => {
+    const PartNumber = '1&x-amz-copy-source=%2Fbucket%2Fother' as any
+    const encoded = 'partNumber=1%26x-amz-copy-source%3D%252Fbucket%252Fother'
+    await client().uploadPart({ ...input, UploadId: 'id', PartNumber, Body: 'a' })
+    assert.deepEqual(server.last().query, [encoded, 'uploadId=id'])
+    const url = new URL(await client().presign('uploadPart', { ...input, UploadId: 'id', PartNumber }))
+    assert.equal(url.searchParams.get('partNumber'), PartNumber)
+    assert.equal(url.searchParams.has('x-amz-copy-source'), false)
+
+    const Quiet = 'true</Quiet><Object><Key>other</Key></Object><Quiet>true' as any
+    respond([200, '<DeleteResult/>'])
+    await client().deleteObjects({ Bucket: 'bucket', Delete: { Objects: [{ Key: 'a' }], Quiet } })
+    const body = server.last().body.toString()
+    assert.equal(body.match(/<Object>/g)!.length, 1)
+    assert.ok(body.includes('<Quiet>true&lt;/Quiet&gt;'))
+  })
+
   test('keys which look like relative paths', async () => {
     respond([200, 'ok'])
     for (const [Key, path] of [['../a', '/bucket/../a'], ['a//b/', '/bucket/a//b/'], ['/a', '/bucket//a'], ['.', '/bucket/.']]) {
